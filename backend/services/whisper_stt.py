@@ -1,6 +1,7 @@
 import asyncio
 import io
 import logging
+import threading
 from concurrent.futures import ThreadPoolExecutor
 
 from faster_whisper import WhisperModel
@@ -75,13 +76,23 @@ class WhisperService:
 
         loop: asyncio.AbstractEventLoop = asyncio.get_running_loop()
         q: asyncio.Queue = asyncio.Queue()
+        # Set when the consumer goes away (barge-in cancel / disconnect).
+        # Without it, abandoned jobs keep running on the single worker and every
+        # new utterance queues behind a growing backlog → stuck "transcribing".
+        cancelled = threading.Event()
 
         def _run() -> None:
+            if cancelled.is_set():
+                return  # cancelled while still queued — skip entirely
             try:
                 segments, _ = self._model.transcribe(
                     io.BytesIO(audio_bytes), beam_size=1, language=language, vad_filter=True
                 )
+                # `segments` is lazy: decoding happens per iteration, so checking
+                # the flag here stops the remaining work promptly.
                 for seg in segments:
+                    if cancelled.is_set():
+                        return
                     avg_logprob = getattr(seg, "avg_logprob", 0.0)
                     no_speech_prob = getattr(seg, "no_speech_prob", 0.0)
                     text = (seg.text or "").strip()
@@ -99,13 +110,16 @@ class WhisperService:
 
         _executor.submit(_run)
 
-        while True:
-            kind, value = await q.get()
-            if kind == "done":
-                return
-            if kind == "err":
-                raise value  # type: ignore[misc]
-            yield value
+        try:
+            while True:
+                kind, value = await q.get()
+                if kind == "done":
+                    return
+                if kind == "err":
+                    raise value  # type: ignore[misc]
+                yield value
+        finally:
+            cancelled.set()
 
 
 # ─── Whisper hallucination filter ──────────────────────────────────────────────
