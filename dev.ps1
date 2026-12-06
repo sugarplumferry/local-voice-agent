@@ -38,8 +38,10 @@ switch ($Command) {
     }
 
     "test" {
-        Write-Host "Running pytest inside backend container..." -ForegroundColor Cyan
-        docker exec voice-agent-backend python -m pytest tests/ -v
+        # Same checks as GitHub CI, in a throwaway container (works whether or not
+        # the stack is up). Test deps are not in the image, so install them first.
+        Write-Host "Running lint + tests in a throwaway backend container..." -ForegroundColor Cyan
+        docker compose run --rm --no-deps backend sh -c "pip install -q --disable-pip-version-check -r requirements-test.txt && ruff check . && ruff format --check . && python -m pytest -q"
     }
 
     "studio" {
@@ -128,7 +130,7 @@ switch ($Command) {
         Write-Host "  rebuild      Rebuild backend image  (use after requirements.txt changes)"
         Write-Host "  restart      Restart backend only   (use after .env changes)"
         Write-Host "  frontend     Recreate frontend      (use after nginx.conf changes)"
-        Write-Host "  test         Run pytest inside the backend container"
+        Write-Host "  test         Lint + all tests, same as CI (no running stack needed)"
         Write-Host "  studio       Start LangGraph Studio"
         Write-Host ""
         Write-Host "Hot-reload (no command needed):" -ForegroundColor Gray
