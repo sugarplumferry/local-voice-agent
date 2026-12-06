@@ -27,3 +27,6 @@ Thumbs.db
 
 # Reference files (private)
 _reference/
+
+# Eval reports (commit a chosen baseline with `git add -f`)
+backend/evals/reports/
