@@ -57,6 +57,16 @@ SYSTEM_PROMPT = (
 )
 
 
+def split_grammar_feedback(full: str) -> tuple[str, str | None]:
+    """Split a raw LLM reply into (reply, correction-or-None) at GRAMMAR_MARKER.
+
+    Shared by the graph node and the offline eval so both parse identically."""
+    if GRAMMAR_MARKER in full:
+        idx = full.index(GRAMMAR_MARKER)
+        return full[:idx].strip(), full[idx + len(GRAMMAR_MARKER) :].strip()
+    return full.strip(), None
+
+
 def _get_llm(config: RunnableConfig, *, temperature: float, num_predict: int | None = None, streaming: bool = False):
     cfg = config.get("configurable", {})
     provider = cfg.get("llm_provider", "local")
@@ -190,15 +200,7 @@ async def llm_response_node(state: AgentState, config: RunnableConfig) -> dict:
     if last_err is not None and not chunks:
         raise last_err
 
-    full = "".join(chunks)
-
-    if GRAMMAR_MARKER in full:
-        idx = full.index(GRAMMAR_MARKER)
-        response_text = full[:idx].strip()
-        feedback_text = full[idx + len(GRAMMAR_MARKER) :].strip()
-    else:
-        response_text = full.strip()
-        feedback_text = None
+    response_text, feedback_text = split_grammar_feedback("".join(chunks))
 
     return {
         "response_text": response_text,
