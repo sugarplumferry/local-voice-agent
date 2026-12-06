@@ -31,8 +31,8 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-app.include_router(health.router,    tags=["health"])
+app.include_router(health.router, tags=["health"])
 app.include_router(transcribe.router, tags=["transcribe"])
-app.include_router(chat.router,       tags=["chat"])
-app.include_router(speak.router,      tags=["speak"])
-app.include_router(ws.router,         tags=["ws"])
+app.include_router(chat.router, tags=["chat"])
+app.include_router(speak.router, tags=["speak"])
+app.include_router(ws.router, tags=["ws"])

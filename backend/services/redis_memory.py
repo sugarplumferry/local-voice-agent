@@ -5,27 +5,29 @@ import redis.asyncio as aioredis
 
 from config import settings
 
-MAX_TURNS    = 50         # turns stored per session
-HISTORY_TTL  = 86400 * 7  # 7 days
+MAX_TURNS = 50  # turns stored per session
+HISTORY_TTL = 86400 * 7  # 7 days
 
 # Long-term user-facts memory.
 # Stored separately from per-session messages and survives across sessions.
 # Examples: "user is a beginner", "user often confuses past tense forms".
 USER_FACTS_KEY_FMT = "user:{user_id}:facts"
-USER_FACTS_MAX     = 30           # cap so context doesn't explode
-USER_FACTS_TTL     = 86400 * 90   # 90 days — facts age out
+USER_FACTS_MAX = 30  # cap so context doesn't explode
+USER_FACTS_TTL = 86400 * 90  # 90 days — facts age out
 
 # Words that carry no topical signal — excluded from keyword scoring
+# fmt: off
 _STOP = {
-    "i", "a", "an", "the", "is", "are", "was", "were", "be", "been", "am",
-    "to", "do", "did", "it", "in", "of", "and", "or", "at", "on", "for",
-    "my", "me", "you", "your", "we", "they", "he", "she", "that", "this",
-    "what", "how", "why", "when", "where", "who", "which",
-    "can", "could", "would", "should", "have", "has", "had", "will", "may",
-    "not", "no", "yes", "ok", "okay", "just", "so", "well", "but", "if",
-    "then", "than", "with", "from", "up", "out", "about", "like", "get",
-    "got", "its", "also", "very", "too", "some", "any", "more", "much",
+    "i", "a", "an", "the", "is", "are", "was", "were", "be", "been", "am", "to",
+    "do", "did", "it", "in", "of", "and", "or", "at", "on", "for", "my", "me",
+    "you", "your", "we", "they", "he", "she", "that", "this", "what", "how",
+    "why", "when", "where", "who", "which", "can", "could", "would", "should",
+    "have", "has", "had", "will", "may", "not", "no", "yes", "ok", "okay",
+    "just", "so", "well", "but", "if", "then", "than", "with", "from", "up",
+    "out", "about", "like", "get", "got", "its", "also", "very", "too", "some",
+    "any", "more", "much",
 }
+# fmt: on
 
 
 def _keywords(text: str) -> set[str]:
@@ -48,7 +50,7 @@ class RedisMemory:
         self,
         session_id: str,
         current_input: str,
-        recent_turns: int = 4,    # always include the last N turns
+        recent_turns: int = 4,  # always include the last N turns
         relevant_turns: int = 3,  # add up to N topically relevant older turns
     ) -> list[dict]:
         """Return a context window blending recency + keyword relevance."""
@@ -66,14 +68,14 @@ class RedisMemory:
             return all_msgs  # small history — include everything
 
         recent = pairs[-recent_turns:]
-        older  = pairs[:-recent_turns]
+        older = pairs[:-recent_turns]
 
         # Score older turns by keyword overlap with the current utterance
         query_kw = _keywords(current_input)
         scored: list[tuple[int, tuple[dict, dict]]] = []
         for pair in older:
             turn_kw = _keywords(pair[0]["content"]) | _keywords(pair[1]["content"])
-            score   = len(query_kw & turn_kw)
+            score = len(query_kw & turn_kw)
             scored.append((score, pair))
 
         scored.sort(key=lambda x: x[0], reverse=True)
@@ -89,11 +91,11 @@ class RedisMemory:
 
     async def add_turn(self, session_id: str, user_text: str, assistant_text: str) -> None:
         messages = await self.get_messages(session_id)
-        messages.append({"role": "user",      "content": user_text})
+        messages.append({"role": "user", "content": user_text})
         messages.append({"role": "assistant", "content": assistant_text})
 
         if len(messages) > MAX_TURNS * 2:
-            messages = messages[-(MAX_TURNS * 2):]
+            messages = messages[-(MAX_TURNS * 2) :]
         await self._redis.set(self._key(session_id), json.dumps(messages), ex=HISTORY_TTL)
 
     async def clear(self, session_id: str) -> None:

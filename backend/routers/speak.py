@@ -20,7 +20,7 @@ async def speak(request: SpeakRequest):
     try:
         audio_bytes = await _speaches.text_to_speech(request.text)
     except Exception as e:
-        raise HTTPException(status_code=502, detail=f"TTS failed: {e}")
+        raise HTTPException(status_code=502, detail=f"TTS failed: {e}") from e
 
     if request.encode_base64:
         return {"audio": base64.b64encode(audio_bytes).decode()}

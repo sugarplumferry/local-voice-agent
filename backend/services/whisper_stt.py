@@ -48,9 +48,7 @@ class WhisperService:
         if self._model is None:
             await self.preload()
         loop = asyncio.get_running_loop()
-        return await loop.run_in_executor(
-            _executor, self._do_transcribe, audio_bytes, language
-        )
+        return await loop.run_in_executor(_executor, self._do_transcribe, audio_bytes, language)
 
     def _do_transcribe(self, audio_bytes: bytes, language: str | None) -> str:
         segments, _ = self._model.transcribe(
@@ -100,7 +98,9 @@ class WhisperService:
                         logger.debug(
                             "Dropping whisper segment as likely hallucination: "
                             "text=%r avg_logprob=%.3f no_speech_prob=%.3f",
-                            text, avg_logprob, no_speech_prob,
+                            text,
+                            avg_logprob,
+                            no_speech_prob,
                         )
                         continue
                     loop.call_soon_threadsafe(q.put_nowait, ("seg", seg.text))
@@ -129,9 +129,9 @@ class WhisperService:
 
 # avg_logprob:    -1.0 ≈ near-random tokens; > -0.5 ≈ confident
 # no_speech_prob: 0..1; >0.6 means whisper itself thinks this is silence
-_MIN_AVG_LOGPROB        = -1.0
-_MAX_NO_SPEECH_PROB     = 0.6
-_MIN_TEXT_LEN_CHARS     = 2
+_MIN_AVG_LOGPROB = -1.0
+_MAX_NO_SPEECH_PROB = 0.6
+_MIN_TEXT_LEN_CHARS = 2
 
 # Frequent hallucination patterns (case-insensitive substring match on trimmed text).
 # Add to this list as you observe new ones in production logs.

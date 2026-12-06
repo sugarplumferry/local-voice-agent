@@ -1,4 +1,5 @@
-from typing import Annotated, Optional
+from typing import Annotated
+
 from typing_extensions import TypedDict
 
 
@@ -14,15 +15,15 @@ class AgentState(TypedDict):
     # Whether a grammar error was detected
     grammar_error: bool
     # Friendly correction text (set only when grammar_error is True)
-    feedback_text: Optional[str]
+    feedback_text: str | None
     # LLM response text
-    response_text: Optional[str]
+    response_text: str | None
     # Per-node elapsed seconds — Annotated so parallel nodes can both update it
     node_timings: Annotated[dict[str, float], _merge_dicts]
     # Redis session identifier
     session_id: str
     # Base64-encoded WAV audio from TTS (None if TTS was skipped/failed)
-    audio_output: Optional[str]
+    audio_output: str | None
     # Set True by the WebSocket handler to skip in-graph TTS (handled externally)
     skip_tts: bool
     # Long-term cross-session facts about the user, loaded from Redis by the

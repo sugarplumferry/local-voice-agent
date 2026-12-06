@@ -17,4 +17,4 @@ async def transcribe(audio: UploadFile = File(...), language: str | None = None)
         text = await whisper_service.transcribe(audio_bytes, language=language)
         return TranscribeResponse(text=text)
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Transcription failed: {e}")
+        raise HTTPException(status_code=500, detail=f"Transcription failed: {e}") from e

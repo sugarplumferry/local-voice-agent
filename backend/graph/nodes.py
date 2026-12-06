@@ -8,6 +8,7 @@ from langchain_ollama import ChatOllama
 
 from config import settings
 from services.speaches import SpeachesService
+
 from .state import AgentState
 
 logger = logging.getLogger(__name__)
@@ -39,6 +40,7 @@ def _classify_llm_error(exc: BaseException) -> str:
         return "transient"
     return "transient"  # default: network/5xx/timeout
 
+
 _speaches = SpeachesService()
 
 # Marker the LLM appends when it detects a grammar error.
@@ -61,6 +63,7 @@ def _get_llm(config: RunnableConfig, *, temperature: float, num_predict: int | N
 
     if provider == "openai":
         from langchain_openai import ChatOpenAI
+
         kw: dict = {
             "model": cfg.get("llm_model", "gpt-4o-mini"),
             "api_key": cfg.get("openai_api_key"),
@@ -73,6 +76,7 @@ def _get_llm(config: RunnableConfig, *, temperature: float, num_predict: int | N
 
     if provider == "groq":
         from langchain_groq import ChatGroq
+
         kw = {
             "model": cfg.get("llm_model", "openai/gpt-oss-20b"),
             "api_key": cfg.get("groq_api_key"),
@@ -166,13 +170,20 @@ async def llm_response_node(state: AgentState, config: RunnableConfig) -> dict:
             if kind == "hard" or attempt == LLM_MAX_ATTEMPTS - 1:
                 logger.error(
                     "LLM failure (kind=%s, attempt=%d/%d): %s",
-                    kind, attempt + 1, LLM_MAX_ATTEMPTS, exc,
+                    kind,
+                    attempt + 1,
+                    LLM_MAX_ATTEMPTS,
+                    exc,
                 )
                 raise
-            wait = LLM_BACKOFF_BASE_SEC * (2 ** attempt)
+            wait = LLM_BACKOFF_BASE_SEC * (2**attempt)
             logger.warning(
                 "LLM transient (kind=%s, attempt=%d/%d), retry in %.1fs: %s",
-                kind, attempt + 1, LLM_MAX_ATTEMPTS, wait, exc,
+                kind,
+                attempt + 1,
+                LLM_MAX_ATTEMPTS,
+                wait,
+                exc,
             )
             await asyncio.sleep(wait)
 
@@ -184,7 +195,7 @@ async def llm_response_node(state: AgentState, config: RunnableConfig) -> dict:
     if GRAMMAR_MARKER in full:
         idx = full.index(GRAMMAR_MARKER)
         response_text = full[:idx].strip()
-        feedback_text = full[idx + len(GRAMMAR_MARKER):].strip()
+        feedback_text = full[idx + len(GRAMMAR_MARKER) :].strip()
     else:
         response_text = full.strip()
         feedback_text = None
@@ -213,6 +224,7 @@ async def tts_node(state: AgentState) -> dict:
     try:
         audio_bytes = await _speaches.text_to_speech(state.get("response_text") or "")
         import base64
+
         audio_b64 = base64.b64encode(audio_bytes).decode("utf-8")
     except Exception:
         pass

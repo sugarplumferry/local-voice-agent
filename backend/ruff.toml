@@ -1,0 +1,24 @@
+# Lint + format rules. CI runs `ruff check .` and `ruff format --check .`.
+target-version = "py311"
+line-length = 120
+extend-exclude = [".venv", ".langgraph_api"]
+
+[lint]
+select = [
+    "E", "W",  # pycodestyle
+    "F",       # pyflakes: unused imports/variables, undefined names
+    "I",       # import sorting
+    "B",       # bugbear: likely bugs
+    "UP",      # pyupgrade: modern syntax for the target version
+    "ASYNC",   # blocking calls inside async functions
+]
+ignore = [
+    "B008",    # FastAPI's Depends()/File() defaults are idiomatic
+]
+
+[lint.per-file-ignores]
+# conftest must set env vars before importing the app
+"tests/conftest.py" = ["E402"]
+
+[lint.isort]
+known-first-party = ["config", "graph", "routers", "services", "main"]

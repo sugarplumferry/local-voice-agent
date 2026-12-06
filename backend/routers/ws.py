@@ -53,6 +53,7 @@ def _build_providers(user_settings: dict) -> dict:
     # STT
     if user_settings.get("stt") == "openai" and api_key:
         from services.openai_stt import OpenAISTTService
+
         stt_service = OpenAISTTService(api_key)
     else:
         stt_service = whisper_service
@@ -60,6 +61,7 @@ def _build_providers(user_settings: dict) -> dict:
     # TTS
     if user_settings.get("tts") == "openai" and api_key:
         from services.openai_tts import OpenAITTSService
+
         tts_service = OpenAITTSService(api_key, voice=user_settings.get("tts_voice", "alloy"))
     else:
         tts_service = _speaches
@@ -87,9 +89,9 @@ def _build_providers(user_settings: dict) -> dict:
 async def websocket_endpoint(ws: WebSocket) -> None:
     await ws.accept()
     session_id = "default"
-    user_id = "default"       # long-term identity (fact scope) — distinct from session
+    user_id = "default"  # long-term identity (fact scope) — distinct from session
     current_task: asyncio.Task | None = None
-    providers = _build_providers({})   # default: all local
+    providers = _build_providers({})  # default: all local
     # Per-connection cross-turn state.
     #   last_feedback — suppress the small-LLM tic of regurgitating a grammar
     #     correction from earlier history when the current turn has no error.
@@ -188,7 +190,7 @@ async def _wait_user_silent(state: dict, grace_s: float) -> None:
 # ─── Long-term fact extraction (background task) ───────────────────────────────
 
 MIN_TURN_LEN_FOR_FACT_EXTRACTION = 15  # chars — skip ultra-short utterances
-MAX_FACTS_PER_TURN = 3                 # cap per turn so a chatty extractor can't flood
+MAX_FACTS_PER_TURN = 3  # cap per turn so a chatty extractor can't flood
 
 FACT_EXTRACTION_SYSTEM_PROMPT = (
     "You analyze a SINGLE conversation turn between a learner and an English "
@@ -198,23 +200,23 @@ FACT_EXTRACTION_SYSTEM_PROMPT = (
     "themselves: their name, job, location, age, hobbies, goals, family, "
     "English level, recurring mistakes. A learner's name is ALWAYS a good fact.\n\n"
     "Phrase EVERY fact as a complete third-person sentence about the learner, "
-    "starting with \"Learner\". Examples:\n"
-    "  - \"Learner's name is Charlie\"\n"
-    "  - \"Learner works as a software engineer in Taipei\"\n"
-    "  - \"Learner is a beginner who confuses past tense forms\"\n"
-    "  - \"Learner is preparing for IELTS speaking\"\n"
+    'starting with "Learner". Examples:\n'
+    '  - "Learner\'s name is Charlie"\n'
+    '  - "Learner works as a software engineer in Taipei"\n'
+    '  - "Learner is a beginner who confuses past tense forms"\n'
+    '  - "Learner is preparing for IELTS speaking"\n'
     "Never output a bare word or a first-person sentence.\n\n"
     "Do NOT extract:\n"
     "  - Anything about the assistant, or about the conversation itself "
-    "(NOT: \"learner's name was forgotten by the assistant\", "
-    "\"learner mentioned this earlier\")\n"
+    '(NOT: "learner\'s name was forgotten by the assistant", '
+    '"learner mentioned this earlier")\n'
     "  - Transient or in-the-moment states "
-    "(NOT: \"is hungry now\", \"is tired today\", \"is not well prepared for the conversation\")\n"
+    '(NOT: "is hungry now", "is tired today", "is not well prepared for the conversation")\n'
     "  - Pure greetings, fillers, or politeness with no information\n"
     "EVERY fact you output MUST still be true a week from now. If unsure, "
     "leave it out.\n\n"
-    "Output STRICT JSON: {\"facts\": [\"fact 1\", \"fact 2\"]}.\n"
-    "If the turn reveals no stable facts, output {\"facts\": []}.\n"
+    'Output STRICT JSON: {"facts": ["fact 1", "fact 2"]}.\n'
+    'If the turn reveals no stable facts, output {"facts": []}.\n'
     "Output JSON only — no commentary, no markdown fences."
 )
 
@@ -251,9 +253,7 @@ def _parse_facts_json(text: str) -> list[str]:
     return [f.strip() for f in facts if isinstance(f, str) and f.strip()][:MAX_FACTS_PER_TURN]
 
 
-async def _dedup_decision(
-    existing: list[str], candidate: str, pipeline_config: dict
-) -> tuple[str, int | None]:
+async def _dedup_decision(existing: list[str], candidate: str, pipeline_config: dict) -> tuple[str, int | None]:
     """Ask a small LLM whether `candidate` is new info, a duplicate, or a
     refinement of an existing fact. Returns one of:
         ("ADD", None) | ("SKIP", None) | ("REPLACE", zero_based_index)
@@ -312,10 +312,7 @@ async def _extract_and_store_facts(
             num_predict=200,
             streaming=False,
         )
-        turn_text = (
-            f"USER: {user_text.strip()}\n"
-            f"ASSISTANT: {assistant_text.strip()}"
-        )
+        turn_text = f"USER: {user_text.strip()}\nASSISTANT: {assistant_text.strip()}"
         resp = await llm.ainvoke(
             [
                 SystemMessage(content=FACT_EXTRACTION_SYSTEM_PROMPT),
@@ -334,9 +331,7 @@ async def _extract_and_store_facts(
                 logger.info("Skipped duplicate fact for user=%s: %r", user_id, fact)
             elif action == "REPLACE" and idx is not None:
                 if await _memory.replace_user_fact(user_id, idx, fact):
-                    logger.info(
-                        "Replaced fact #%d for user=%s: %r", idx + 1, user_id, fact
-                    )
+                    logger.info("Replaced fact #%d for user=%s: %r", idx + 1, user_id, fact)
             else:
                 if await _memory.add_user_fact(user_id, fact):
                     logger.info("Added fact for user=%s: %r", user_id, fact)
@@ -360,9 +355,7 @@ async def _handle_utterance(
     full_text = ""
     transcribe_start = time.perf_counter()
     try:
-        async for segment in stt_service.transcribe_streaming(
-            wav_bytes, language=settings.whisper_language
-        ):
+        async for segment in stt_service.transcribe_streaming(wav_bytes, language=settings.whisper_language):
             full_text += segment
             await _send(ws, {"type": "transcript_update", "text": full_text.strip()})
     except Exception as exc:
@@ -394,16 +387,16 @@ async def _handle_utterance(
     messages = await _memory.get_relevant_messages(session_id, full_text)
     user_facts = await _memory.get_user_facts(user_id)
     initial_state: AgentState = {
-        "messages":      messages,
+        "messages": messages,
         "current_input": full_text,
         "grammar_error": False,
         "feedback_text": None,
         "response_text": None,
-        "node_timings":  {"transcribe_node": transcribe_elapsed},
-        "session_id":    session_id,
-        "audio_output":  None,
-        "skip_tts":      True,   # ws.py handles TTS per-sentence externally
-        "user_facts":    user_facts,
+        "node_timings": {"transcribe_node": transcribe_elapsed},
+        "session_id": session_id,
+        "audio_output": None,
+        "skip_tts": True,  # ws.py handles TTS per-sentence externally
+        "user_facts": user_facts,
     }
 
     run_config = {
@@ -416,9 +409,9 @@ async def _handle_utterance(
 
     accumulated: dict = {}
     sentence_buf = ""
-    response_acc = ""      # full accumulator; tracks every token from the model
-    committed_len = 0      # chars of response_acc already forwarded to the client
-    reply_done = False     # True once the GRAMMAR: marker is fully detected
+    response_acc = ""  # full accumulator; tracks every token from the model
+    committed_len = 0  # chars of response_acc already forwarded to the client
+    reply_done = False  # True once the GRAMMAR: marker is fully detected
     tts_elapsed_total = 0.0
 
     # Ordered TTS queue: a single runner processes sentences in order so audio
@@ -444,9 +437,7 @@ async def _handle_utterance(
 
     try:
         try:
-            async for event in pipeline.astream_events(
-                initial_state, version="v2", config=run_config
-            ):
+            async for event in pipeline.astream_events(initial_state, version="v2", config=run_config):
                 kind = event["event"]
                 node = event.get("metadata", {}).get("langgraph_node", "")
 
@@ -532,17 +523,18 @@ async def _handle_utterance(
             # Background: ask the LLM to extract any stable long-term facts
             # about this user from the turn. Best-effort, fire-and-forget so
             # the reply isn't blocked. Survives across sessions via redis.
-            asyncio.create_task(
-                _extract_and_store_facts(user_id, full_text, response_text, pipeline_config)
-            )
+            asyncio.create_task(_extract_and_store_facts(user_id, full_text, response_text, pipeline_config))
 
         node_timings = accumulated.get("node_timings", {})
         node_timings["tts_node"] = round(tts_elapsed_total, 4)
 
-        await _send(ws, {
-            "type":         "done",
-            "node_timings": node_timings,
-        })
+        await _send(
+            ws,
+            {
+                "type": "done",
+                "node_timings": node_timings,
+            },
+        )
 
     except asyncio.CancelledError:
         # Barge-in path: someone outside (the websocket loop) cancelled us.
