@@ -41,8 +41,26 @@ router = APIRouter()
 _memory = RedisMemory()
 _speaches = SpeachesService()
 
-# Sentence boundary — ends with . ! ? (optionally followed by quotes/parens/space)
-_SENTENCE_END = re.compile(r'[.!?]["\')]*\s*$')
+# Sentence boundary — . ! ? (optionally followed by closing quotes/parens), then
+# whitespace or the end of the buffer.
+_SENTENCE_BOUNDARY = re.compile(r'[.!?]["\')]*(?:\s+|$)')
+
+
+def _pop_sentences(buf: str) -> tuple[list[str], str]:
+    """Split every complete sentence off the front of `buf`.
+
+    Streamed chunks are arbitrary slices (e.g. "e. Last s"), so a sentence can
+    end in the middle of a chunk — checking only the end of the buffer would
+    merge several sentences into one TTS request and delay the first audio.
+    Returns (complete_sentences, remainder)."""
+    sentences: list[str] = []
+    start = 0
+    for m in _SENTENCE_BOUNDARY.finditer(buf):
+        sentence = buf[start : m.end()].strip()
+        if sentence:
+            sentences.append(sentence)
+        start = m.end()
+    return sentences, buf[start:]
 
 
 def _build_providers(user_settings: dict) -> dict:
@@ -463,12 +481,9 @@ async def _handle_utterance(
 
                         if to_send:
                             await _send(ws, {"type": "token", "content": to_send})
-                            sentence_buf += to_send
-                            if _SENTENCE_END.search(sentence_buf.rstrip()):
-                                chunk = sentence_buf.strip()
-                                sentence_buf = ""
-                                if chunk:
-                                    await tts_queue.put(chunk)
+                            sentences, sentence_buf = _pop_sentences(sentence_buf + to_send)
+                            for sentence in sentences:
+                                await tts_queue.put(sentence)
 
                         if reply_done:
                             # Trim any partial marker prefix left in sentence_buf
@@ -507,10 +522,12 @@ async def _handle_utterance(
             await _send(ws, {"type": "token", "content": leftover})
             sentence_buf += leftover
 
-        # Flush any remaining response text that didn't end with punctuation
-        remaining = sentence_buf.strip()
-        if remaining and not reply_done:
-            await tts_queue.put(remaining)
+        # Flush any remaining response text (the last sentence may lack punctuation)
+        if not reply_done:
+            sentences, rest = _pop_sentences(sentence_buf)
+            for sentence in [*sentences, rest.strip()]:
+                if sentence:
+                    await tts_queue.put(sentence)
 
         # Signal TTS runner to stop and wait for all audio to be sent
         await tts_queue.put(None)
