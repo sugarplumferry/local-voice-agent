@@ -4,21 +4,31 @@ import os
 os.environ.setdefault("OLLAMA_BASE_URL", "http://localhost:11434")
 os.environ.setdefault("SPEACHES_BASE_URL", "http://localhost:8000")
 os.environ.setdefault("REDIS_URL", "redis://localhost:6379")
-os.environ.setdefault("LANGCHAIN_TRACING_V2", "false")
+# Never send test traffic to LangSmith, even if the developer's shell has tracing on.
+os.environ["LANGCHAIN_TRACING_V2"] = "false"
+os.environ["LANGSMITH_TRACING"] = "false"
 os.environ.setdefault("LANGCHAIN_API_KEY", "dummy-key-for-tests")
 
+import fakeredis.aioredis as fake_aioredis
 import pytest
 from httpx import ASGITransport, AsyncClient
 
 from main import app
+from services.redis_memory import RedisMemory
 
 
 @pytest.fixture
 async def client():
-    async with AsyncClient(
-        transport=ASGITransport(app=app), base_url="http://test"
-    ) as c:
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
         yield c
+
+
+@pytest.fixture
+def memory() -> RedisMemory:
+    """A real RedisMemory backed by an in-process fake Redis."""
+    mem = RedisMemory()
+    mem._redis = fake_aioredis.FakeRedis(decode_responses=True)
+    return mem
 
 
 @pytest.fixture
@@ -33,10 +43,6 @@ def base_state() -> dict:
         "node_timings": {},
         "session_id": "pytest-session",
         "audio_output": None,
+        "skip_tts": False,
+        "user_facts": [],
     }
-
-
-@pytest.fixture
-def correct_state(base_state) -> dict:
-    """AgentState with a grammatically correct sentence."""
-    return {**base_state, "current_input": "I went to school yesterday."}

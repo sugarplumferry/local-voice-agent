@@ -1,0 +1,118 @@
+"""
+Test doubles for the system's external boundaries (STT, TTS, LLM).
+
+Rule of thumb for this suite: fake only what talks to the outside world
+(Whisper, Speaches, Ollama/OpenAI/Groq, Redis). Our own code runs for real,
+so tests check behaviour, not which internal function was called.
+"""
+
+import asyncio
+from collections.abc import Iterator
+from typing import Any, ClassVar
+
+from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
+from langchain_core.messages import AIMessage, BaseMessage
+
+
+class FakeSTT:
+    """Speech-to-text fake. The "audio" bytes ARE the transcript, with a few
+    control prefixes:
+
+      b"<silence>"     → yields nothing (Whisper heard no speech)
+      b"<error>"       → raises, like a broken model
+      b"slow:<text>"   → waits 1 s before yielding (to test barge-in)
+      b"a|b|c"         → yields three segments "a", " b", " c"
+    """
+
+    def __init__(self) -> None:
+        self.cancelled: list[bytes] = []
+
+    async def transcribe_streaming(self, audio_bytes: bytes, language: str | None = None):
+        text = audio_bytes.decode()
+        if text == "<silence>":
+            return
+        if text == "<error>":
+            raise RuntimeError("whisper exploded")
+        try:
+            if text.startswith("slow:"):
+                text = text[len("slow:") :]
+                await asyncio.sleep(1.0)
+            for i, seg in enumerate(text.split("|")):
+                yield seg if i == 0 else " " + seg
+        except asyncio.CancelledError:
+            self.cancelled.append(audio_bytes)
+            raise
+
+
+class FakeTTS:
+    """Text-to-speech fake. Records every sentence it was asked to speak.
+    A sentence containing "<tts-fail>" raises."""
+
+    def __init__(self) -> None:
+        self.spoken: list[str] = []
+
+    async def text_to_speech(self, text: str) -> bytes:
+        if "<tts-fail>" in text:
+            raise RuntimeError("tts down")
+        self.spoken.append(text)
+        return b"wav:" + text.encode()
+
+
+class RecordingChatModel(GenericFakeChatModel):
+    """LangChain's fake chat model (streams word by word and fires the real
+    callbacks, so astream_events behaves like a real model) plus a record of
+    the prompts it received."""
+
+    inbox: ClassVar[list[list[BaseMessage]]] = []
+
+    def _stream(self, messages, stop=None, run_manager=None, **kwargs):
+        type(self).inbox.append(messages)
+        yield from super()._stream(messages, stop=stop, run_manager=run_manager, **kwargs)
+
+
+class ScriptedLLM:
+    """Drop-in replacement for graph.nodes._get_llm.
+
+    Each call returns a fresh fake model that will answer with the next reply
+    from `replies`. Prompts are recorded in `.prompts` (one list per call)."""
+
+    def __init__(self, replies: list[str] | None = None) -> None:
+        self.replies: list[str] = list(replies or [])
+        self.prompts = RecordingChatModel.inbox
+        self.prompts.clear()
+        self.calls: list[dict[str, Any]] = []
+
+    def queue(self, *replies: str) -> None:
+        self.replies.extend(replies)
+
+    def __call__(self, config, **kwargs):
+        self.calls.append(kwargs)
+        if not self.replies:
+            raise AssertionError("ScriptedLLM ran out of replies — the test made more LLM calls than expected")
+        reply = self.replies.pop(0)
+        messages: Iterator[AIMessage] = iter([AIMessage(content=reply)])
+        return RecordingChatModel(messages=messages)
+
+
+class FlakyStreamLLM:
+    """Minimal object with `.astream()` for unit-testing retry logic.
+
+    `outcomes` is consumed one per attempt: an Exception is raised,
+    a str is streamed back in two chunks."""
+
+    class _Chunk:
+        def __init__(self, content: str) -> None:
+            self.content = content
+
+    def __init__(self, outcomes: list[Exception | str]) -> None:
+        self.outcomes = list(outcomes)
+        self.attempts = 0
+
+    async def astream(self, messages, config=None):
+        self.attempts += 1
+        outcome = self.outcomes.pop(0)
+        if isinstance(outcome, Exception):
+            raise outcome
+        half = len(outcome) // 2
+        for part in (outcome[:half], outcome[half:]):
+            yield self._Chunk(part)
