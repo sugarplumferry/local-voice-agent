@@ -155,7 +155,8 @@ def _looks_like_whisper_garbage(text: str, avg_logprob: float, no_speech_prob: f
     if no_speech_prob > _MAX_NO_SPEECH_PROB:
         return True
     lowered = text.lower().strip(" .!?,\"'")
-    if lowered in _HALLUCINATION_PHRASES:
+    # Punctuation-only output ("...", ". .") strips to "" — that is noise too.
+    if not lowered or lowered in _HALLUCINATION_PHRASES:
         return True
     return False
 
