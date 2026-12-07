@@ -44,6 +44,16 @@ switch ($Command) {
         docker compose run --rm --no-deps backend sh -c "pip install -q --disable-pip-version-check -r requirements-test.txt && ruff check . && ruff format --check . && python -m pytest -q --cov --cov-report=term"
     }
 
+    "review" {
+        # Judge the last 24 h of conversations in LangSmith, write scores back, open the report.
+        # More history: docker compose run --rm --no-deps backend python -m evals.review_traces --hours 168
+        Write-Host "Reviewing recent conversations from LangSmith..." -ForegroundColor Cyan
+        docker compose run --rm --no-deps backend python -m evals.review_traces
+        $report = Get-ChildItem backend/evals/reports/review_*.html -ErrorAction SilentlyContinue |
+            Sort-Object LastWriteTime | Select-Object -Last 1
+        if ($report) { Invoke-Item $report.FullName }
+    }
+
     "studio" {
         Write-Host "Starting LangGraph Studio inside backend container..." -ForegroundColor Cyan
         docker compose restart backend | Out-Null
@@ -132,6 +142,7 @@ switch ($Command) {
         Write-Host "  frontend     Recreate frontend      (use after nginx.conf changes)"
         Write-Host "  test         Lint + all tests, same as CI (no running stack needed)"
         Write-Host "  studio       Start LangGraph Studio"
+        Write-Host "  review       Judge recent conversations (LangSmith) and open the report"
         Write-Host ""
         Write-Host "Hot-reload (no command needed):" -ForegroundColor Gray
         Write-Host "  backend/*.py  ->  uvicorn auto-reloads via WatchFiles"

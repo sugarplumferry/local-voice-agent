@@ -119,14 +119,17 @@ def _split_keys(raw: str) -> list[str]:
     return [k.strip() for k in raw.split(",") if k.strip()]
 
 
-def free_chain_candidates(*, temperature: float, num_predict: int | None, streaming: bool) -> list:
-    """(name, model) pairs for settings.llm_free_chain, one per configured key.
+def free_chain_candidates(
+    *, temperature: float, num_predict: int | None, streaming: bool, chain: str | None = None
+) -> list:
+    """(name, model) pairs for `chain` (default settings.llm_free_chain), one
+    per configured key.
 
     Entries are "provider" (model from settings.<provider>_model) or
     "provider:model". Free-tier limits are counted per model, so listing a
     second model of the same provider adds its own quota."""
     out = []
-    for entry in _split_keys(settings.llm_free_chain):
+    for entry in _split_keys(chain or settings.llm_free_chain):
         provider, _, model = entry.partition(":")
         if provider == "local":
             out.append(

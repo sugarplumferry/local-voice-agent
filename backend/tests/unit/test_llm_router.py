@@ -211,6 +211,20 @@ class TestFreeChainConfig:
         assert list(models) == [f"groq:{nodes.settings.groq_model}", "groq:openai/gpt-oss-120b"]
         assert models["groq:openai/gpt-oss-120b"].model_name == "openai/gpt-oss-120b"
 
+    def test_an_explicit_chain_replaces_the_default(self, monkeypatch):
+        # The trace-review judge uses its own chain (settings.judge_chain).
+        monkeypatch.setattr(nodes.settings, "groq_api_key", "k1")
+        monkeypatch.setattr(nodes.settings, "gemini_api_key", "g1")
+
+        names = [
+            n
+            for n, _ in nodes.free_chain_candidates(
+                temperature=0, num_predict=None, streaming=False, chain="groq:openai/gpt-oss-120b,gemini"
+            )
+        ]
+
+        assert names == ["groq:openai/gpt-oss-120b", f"gemini:{nodes.settings.gemini_model}"]
+
     def test_openai_compatible_providers_use_their_base_url(self, monkeypatch):
         monkeypatch.setattr(nodes.settings, "llm_free_chain", "cerebras,gemini")
         monkeypatch.setattr(nodes.settings, "cerebras_api_key", "c1")

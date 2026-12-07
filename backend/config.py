@@ -25,6 +25,9 @@ class Settings(BaseSettings):
     # second model of the same provider adds quota). Each *_API_KEY may hold
     # several comma-separated keys. Providers without a key are skipped.
     llm_free_chain: str = "gemini,groq,groq:qwen/qwen3.8-27b"  # order = eval quality, best first
+    # Judge for evals/review_traces.py. A bigger model than the one that answered,
+    # so it is not grading its own homework; same "provider[:model]" format.
+    judge_chain: str = "groq:openai/gpt-oss-120b,gemini"
     groq_api_key: str = ""
     groq_model: str = "openai/gpt-oss-20b"
     cerebras_api_key: str = ""

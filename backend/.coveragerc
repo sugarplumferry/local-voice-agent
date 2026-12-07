@@ -6,6 +6,8 @@ omit =
     tests/*
     # CLI that calls a real LLM; its logic (scoring, report) is tested separately
     evals/run_eval.py
+    # same for the trace review: LangSmith + judge I/O; the logic is evals/trace_review.py
+    evals/review_traces.py
 
 [report]
 # CI fails below this. Raise it as gaps get closed; don't lower it to make a run pass.
