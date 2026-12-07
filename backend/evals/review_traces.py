@@ -22,7 +22,6 @@ Turns already judged are not judged again; their verdict is read back from the
 
 import argparse
 import asyncio
-import itertools
 import json
 import logging
 import os
@@ -111,6 +110,24 @@ def write_report(out: Path, turns: list, summary: dict, meta: dict) -> Path:
     return page
 
 
+# Fields turn_from_run reads, plus what the trace link needs (PROJECT_ID, TRACE_ID).
+# The query returns only these; anything left out comes back as None.
+RUN_FIELDS = ["ID", "NAME", "STATUS", "START_TIME", "INPUTS", "OUTPUTS", "ERROR", "PROJECT_ID", "TRACE_ID"]
+_url_slots = asyncio.Semaphore(5)
+
+
+async def _run_url(client, run) -> str | None:
+    """Link to the trace in the LangSmith UI; a missing link is not worth failing over."""
+    async with _url_slots:
+        try:
+            response = await client.runs.get_url(
+                run.id, project_id=run.project_id, trace_id=run.trace_id, start_time=run.start_time.isoformat()
+            )
+            return response.url
+        except Exception:  # noqa: BLE001
+            return None
+
+
 async def review(args: argparse.Namespace) -> int:
     from langsmith import Client
 
@@ -128,27 +145,26 @@ async def review(args: argparse.Namespace) -> int:
         sys.exit("LANGCHAIN_API_KEY is not set")
     client = Client(api_key=settings.langchain_api_key)
     project = settings.langchain_project
+    project_id = str((await client.aread_project(project_name=project)).id)
     since = datetime.now(UTC) - timedelta(hours=args.hours)
-    names = ", ".join(f'"{n}"' for n in TURN_RUN_NAMES)
-    # No `limit=` here: the API caps it at 100 per page; the iterator pages by itself.
-    runs = list(
-        itertools.islice(
-            client.list_runs(
-                project_name=project,
-                is_root=True,
-                start_time=since,
-                filter=f"in(name, [{names}])",
-            ),
-            args.limit,
-        )
-    )
-    runs.sort(key=lambda r: r.start_time, reverse=True)
+    # SmithDB query (client.runs.query): async paginator, newest first, only the
+    # `selects` fields come back. min_start_time must be given (default: last 24 h).
+    runs = []
+    async for run in client.runs.query(
+        project_ids=[project_id],
+        is_root=True,
+        min_start_time=since,
+        filter="or(" + ", ".join(f'eq(name, "{n}")' for n in TURN_RUN_NAMES) + ")",
+        selects=RUN_FIELDS,
+        page_size=min(args.limit, 1000),
+    ):
+        runs.append(run)
+        if len(runs) >= args.limit:
+            break
     turns = [turn_from_run(r) for r in runs]
-    for run, turn in zip(runs, turns, strict=True):
-        try:
-            turn.url = client.get_run_url(run=run, project_name=project)
-        except Exception:  # noqa: BLE001 — a missing link is not worth failing over
-            turn.url = None
+    urls = await asyncio.gather(*(_run_url(client, run) for run in runs))
+    for turn, url in zip(turns, urls, strict=True):
+        turn.url = url
     print(f"{len(turns)} turns in '{project}' since {since:%Y-%m-%d %H:%M} UTC")
 
     by_id = {t.run_id: t for t in turns}
@@ -173,6 +189,7 @@ async def review(args: argparse.Namespace) -> int:
                 for item in feedback_items(turn):
                     client.create_feedback(
                         turn.run_id,
+                        session_id=project_id,  # required since the SmithDB migration
                         feedback_source_type="model",
                         source_info={"judge": judge_name},
                         **item,

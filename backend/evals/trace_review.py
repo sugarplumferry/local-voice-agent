@@ -146,11 +146,16 @@ def turn_from_run(run: Any) -> Turn:
 
 
 def _status(run: Any) -> str:
-    """success / error / cancelled. A barge-in cancels the running turn (the
-    learner kept talking), which LangSmith records as an error; it is not one."""
-    if run.status == "error" and (run.error or "").startswith("CancelledError"):
+    """success / error / cancelled / pending. The SmithDB query returns
+    uppercase ("SUCCESS"), the old list_runs lowercase. A barge-in cancels the
+    running turn (the learner kept talking); LangSmith records that as an error
+    with CancelledError, or as CANCELLED / INTERRUPTED. It is not a failure."""
+    status = (run.status or "").lower()
+    if status in ("cancelled", "interrupted"):
         return "cancelled"
-    return run.status or ""
+    if status == "error" and (run.error or "").startswith("CancelledError"):
+        return "cancelled"
+    return status
 
 
 def judge_messages(turn: Turn, max_history: int = 6) -> list[BaseMessage]:

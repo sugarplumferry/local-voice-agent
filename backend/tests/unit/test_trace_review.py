@@ -90,6 +90,22 @@ class TestTurnFromRun:
         assert not t.judgeable and not needs_attention(t)
         assert summarize([t])["n_failed"] == 0
 
+    @pytest.mark.parametrize(
+        ("status", "error", "expected"),
+        [
+            ("SUCCESS", None, "success"),  # SmithDB client.runs.query returns uppercase
+            ("ERROR", "RuntimeError: boom", "error"),
+            ("ERROR", "CancelledError()", "cancelled"),
+            ("CANCELLED", None, "cancelled"),
+            ("INTERRUPTED", None, "cancelled"),
+            ("PENDING", None, "pending"),
+        ],
+    )
+    def test_smithdb_statuses(self, status, error, expected):
+        t = turn_from_run(run(status=status, error=error, outputs={"current_input": "Hi.", "response_text": "Hello!"}))
+        assert t.status == expected
+        assert t.judgeable == (expected == "success")
+
     def test_failed_and_empty_runs_are_not_judged(self):
         assert not turn_from_run(run(status="error", error="boom", outputs=None)).judgeable
         assert not turn_from_run(run(outputs={"current_input": "", "response_text": "Hi"})).judgeable
