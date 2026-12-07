@@ -48,7 +48,7 @@ docker compose run --rm --no-deps backend python -m evals.run_eval --provider gr
 Cloud eval runs are throttled (`--rpm`, default 20) and wait out 429s instead of scoring them as failures. A rate limit says nothing about quality. `--provider free` evaluates the production chain; the report's `answered_by` shows which provider produced each answer.
 
 - `conftest.py` sets env vars **before** importing `main` (`config.settings` is built at import) and forces LangSmith tracing off.
-- Fakes sit only at the system boundary (`FakeSTT`, `FakeTTS`, `ScriptedLLM` built on LangChain's `GenericFakeChatModel`, fakeredis). Don't mock our own functions; test what the client sees (WS messages in/out) so tests survive refactors such as moving ws.py logic into the graph.
+- Fakes sit only at the system boundary (`FakeSTT`, `FakeTTS`, `ScriptedLLM` built on LangChain's `GenericFakeChatModel`, fakeredis). Don't mock our own functions; test what the client sees (WS messages in/out) so tests survive refactors. The move of ws.py logic into the graph passed `test_ws_protocol.py` with its assertions unchanged. Node unit tests build a `TurnIO` whose `emit` records messages (`turn_with()` in `test_llm_node.py`).
 - `FakeSTT` treats the audio bytes as the transcript; `b"<silence>"`, `b"<error>"` and `b"slow:<text>"` are control inputs.
 - Eval scoring is rule-based (`evals/scoring.py`): precision / recall / false-positive rate of grammar detection, correction accuracy against `fix` rules in `grammar_cases.jsonl`, format compliance, leak rate, reply length, TTFT and total latency. `THRESHOLDS` are the quality gates (exit code 1 on failure). Reports go to `evals/reports/` (gitignored) and record `prompt_sha` / `dataset_sha` so runs are comparable.
 - Coverage (`backend/.coveragerc`, branch coverage, `run_eval.py` and tests excluded) runs in CI and `dev.ps1 test`; CI fails below `fail_under` (85%, currently ~90%) and posts the per-file table to the run summary. Use the report to find untested risky paths, not to chase 100%: thin HTTP wrappers (`speaches.py`, `ollama.py`) and Whisper model loading are intentionally low.
@@ -56,23 +56,37 @@ Cloud eval runs are throttled (`--rpm`, default 20) and wait out 429s instead of
 
 ## Architecture
 
-### The real flow lives in `backend/routers/ws.py`, not the graph
+### One voice turn is one LangGraph run
 
-`graph/pipeline.py` is a linear 3-node graph: `transcribe_node` → `llm_response_node` → `tts_node`. Most of the real-time behaviour is orchestrated by `_handle_utterance` in `ws.py`:
+`graph/pipeline.py`:
 
-1. **STT** runs *outside* the graph. `stt_service.transcribe_streaming()` yields segments, and each one is sent as `transcript_update`. `transcribe_node` only records the timing that ws.py passes in.
-2. If the frontend reports `voice_state.active=true`, finalization waits (`_wait_user_silent`) until the user pauses. Then `transcript` is sent.
-3. **History** is loaded with `RedisMemory.get_relevant_messages` (last 4 turns + up to 3 keyword-relevant older turns). **User facts** are loaded from `user:<user_id>:facts`. Both go into `AgentState`.
-4. **The graph runs with `astream_events(version="v2")`.** ws.py intercepts `on_chat_model_stream` events from `llm_response_node` and does three things: streams `token` messages, cuts complete sentences with `_pop_sentences` (a sentence can end mid-chunk), and pushes each sentence onto an ordered `tts_queue`. A single `_tts_runner` turns the queue into `audio` messages (base64 WAV), so TTS overlaps with LLM generation. `skip_tts=True` makes the in-graph `tts_node` a no-op.
-5. After the stream ends: `add_turn` to Redis, then a fire-and-forget `_extract_and_store_facts` task. That task makes one LLM extraction call returning JSON facts, then an LLM dedup call per fact returning ADD / SKIP / REPLACE:N.
+```
+transcribe ─(empty)─► END
+    │
+load_context ──► llm_response ──┐   (parallel)
+             └─► tts ───────────┤
+                                ▼
+                            save_turn ─► END
+```
+
+1. **`transcribe_node`** streams Whisper segments as `transcript_update`. If the frontend reports `voice_state.active=true`, it waits (`runtime.wait_user_silent`) until the user pauses, then sends `transcript`. An empty transcript (silence, filtered hallucination) routes to END without an LLM call. If `current_input` is already set (text-in mode: Studio, `/chat`), it does nothing.
+2. **`load_context_node`**: `RedisMemory.get_relevant_messages` (last 4 turns + up to 3 keyword-relevant older turns) and the facts in `user:<user_id>:facts`.
+3. **`llm_response_node`** streams the reply through `ReplyStreamer` (`graph/reply_stream.py`): it sends `token` messages, puts each finished sentence on `TurnIO.sentences`, and at the end sends `feedback`. Its `finally` always puts `None` on the queue, so `tts_node` cannot hang when the LLM fails.
+4. **`tts_node`** runs **in parallel** with the LLM node. It turns queued sentences into `audio` messages (base64 WAV) in order, so speech starts while the model is still writing. A failed sentence is skipped.
+5. **`save_turn_node`**: `add_turn` to Redis, then a fire-and-forget `graph/facts.py` task: one LLM call extracts JSON facts, then one LLM dedup call per fact returns ADD / SKIP / REPLACE:N.
+
+**How nodes reach the client: `TurnIO` (`graph/runtime.py`).** The caller builds one per turn and passes it as `config["configurable"]["turn"]`. It holds `emit` (async callback that sends a protocol message), the audio bytes, the STT/TTS services, the sentence queue and the per-connection `session` dict (`user_speaking`, `last_feedback`). Nodes send protocol-shaped dicts (`{"type": "token", ...}`) and `ws.py` forwards them as-is, adding only `stop_playback`, `error` and `done`.
+- Audio and services stay out of `AgentState` on purpose: state is traced, and raw audio must never go to LangSmith. LangGraph leaves objects and keys containing `key`/`token`/`secret` out of trace metadata.
+- LangGraph's own stream writer (`get_stream_writer`, `StreamWriter`) is **not** used: in async nodes it needs contextvars that only Python 3.11+ propagates, and the local venv may be 3.10. Keep using `emit`.
+- Without a TurnIO (Studio, direct node calls from the eval) nothing is emitted and STT/TTS are skipped. Studio runs in text-in mode: give `current_input`, `session_id`, `user_id`.
 
 ### Grammar correction is a marker in the single LLM reply
 
-There is no separate grammar node any more, so the README diagram is outdated. `SYSTEM_PROMPT` in `graph/nodes.py` tells the model to append `\nGRAMMAR: …`. `GRAMMAR_MARKER` is shared by both files:
-- `nodes.split_grammar_feedback` splits the final text into `response_text` and `feedback_text` (the eval uses the same function).
-- `ws.py` keeps back the last `len(GRAMMAR_MARKER)-1` streamed chars so a partial marker never reaches the chat bubble or TTS. It sends `feedback` when the node ends and suppresses a correction that repeats the previous one.
+There is no separate grammar node. `SYSTEM_PROMPT` in `graph/nodes.py` tells the model to append `\nGRAMMAR: …`; `GRAMMAR_MARKER` lives in `graph/reply_stream.py`.
+- `ReplyStreamer` keeps back the last `len(GRAMMAR_MARKER)-1` streamed chars until the next chunk shows whether they start a marker, so no part of the marker or the correction reaches the chat bubble or TTS. Its tests feed every two-chunk split of a reply.
+- `nodes.split_grammar_feedback` splits the final text into `response_text` and `feedback_text` (the eval uses the same function). `llm_response_node` suppresses a correction identical to the previous one on the same connection.
 
-If you change the marker or the prompt format, update both sides, then run the eval and compare against the previous report.
+If you change the marker or the prompt format, update both, then run the eval and compare against the previous report.
 
 ### Providers are chosen per connection
 
@@ -85,7 +99,7 @@ API keys come from the browser's localStorage and are never stored on the server
 
 ### Free-tier fallback chain (`graph/llm_router.py`)
 
-`FallbackChatModel` is a normal LangChain chat model wrapping one candidate per key. `LLM_FREE_CHAIN` entries are `provider` or `provider:model`; free-tier limits are per model, so a second model of the same provider is a separate quota. Several keys from one account share the account's limits, so they don't add quota. Before the first token, any failure moves to the next candidate; a 429 also puts that candidate on cooldown for the time the provider asked for ("try again in 2s", `retry-after`, Gemini `retryDelay`; default 30s), 401/402/403/404 for 10 min (bad key, no plan, model retired). After the first token, errors are raised (never splice two providers' replies). Cooldowns live in the module-level `COOLDOWNS`, shared across instances, because `_get_llm` builds a new chain per call. Each attempt is a child run with metadata `llm_candidate`, so LangSmith shows which provider failed and which answered. ws.py drops stream events carrying that key, otherwise every token would reach the browser twice (the outer model re-emits them). Cerebras, Gemini and Mistral go through `ChatOpenAI` with their OpenAI-compatible `base_url`.
+`FallbackChatModel` is a normal LangChain chat model wrapping one candidate per key. `LLM_FREE_CHAIN` entries are `provider` or `provider:model`; free-tier limits are per model, so a second model of the same provider is a separate quota. Several keys from one account share the account's limits, so they don't add quota. Before the first token, any failure moves to the next candidate; a 429 also puts that candidate on cooldown for the time the provider asked for ("try again in 2s", `retry-after`, Gemini `retryDelay`; default 30s), 401/402/403/404 for 10 min (bad key, no plan, model retired). After the first token, errors are raised (never splice two providers' replies). Cooldowns live in the module-level `COOLDOWNS`, shared across instances, because `_get_llm` builds a new chain per call. Each attempt is a child run with metadata `llm_candidate`, so LangSmith shows which provider failed and which answered. `llm_response_node` iterates the outer model's `astream`, so it sees each token once; anything that listens to callback events instead (`astream_events`) would see every token twice, because the outer model re-emits the inner one's. Cerebras, Gemini and Mistral go through `ChatOpenAI` with their OpenAI-compatible `base_url`.
 
 ### Barge-in
 
@@ -94,7 +108,9 @@ When a new binary utterance arrives while a task is still running, ws.py:
 2. cancels the task and awaits it,
 3. starts the new one.
 
-`_handle_utterance` catches `CancelledError`, drains `tts_queue`, and re-raises. LLM retry (`_classify_llm_error`) treats `CancelledError` as `hard`, so it is never retried. Keep new awaits cancellation-safe.
+Cancelling the task cancels the graph run, and LangGraph cancels the running nodes (both parallel ones included). LLM retry (`_classify_llm_error`) treats `CancelledError` as `hard`, so it is never retried. Keep new awaits cancellation-safe, and never catch `BaseException` in a node without re-raising `CancelledError`.
+
+LLM retry happens only **before the first token**. After that the client has already shown and maybe spoken part of the reply, so a retry would replay it from the start; the error is raised instead.
 
 **Cancelling an asyncio task does not stop work running in a thread.** Whisper runs on a single-worker executor; `transcribe_streaming` sets a `threading.Event` in its `finally` so an abandoned job stops between segments. Without it, each barge-in left a job running and the UI got stuck on "transcribing" behind the backlog. Any new executor-based service needs the same pattern (covered by `tests/unit/test_whisper_stt.py`).
 
@@ -102,11 +118,11 @@ When a new binary utterance arrives while a task is still running, ws.py:
 
 - `SESSION_ID` is a new UUID on every page load and scopes `session:<id>:messages`: 50 turns, 7-day TTL.
 - `USER_ID` is persisted in localStorage (`voice_agent_user_id`) and scopes long-term facts: 30 max, 90-day TTL.
-- Any new field passed into the graph **must be declared in `graph/state.py` `AgentState`**, or LangGraph silently drops it. This already happened with `user_facts`.
+- Any new field passed into the graph **must be declared in `graph/state.py` `AgentState`**, or LangGraph silently drops it. This already happened with `user_facts`. Build initial state with `new_turn_state()`. Non-serializable per-turn things (audio, services, queues, callbacks) go in `TurnIO`, not state.
 
 ### WebSocket protocol
 
-The protocol is documented in the `ws.py` module docstring. The frontend handles it in the `switch (msg.type)` in `frontend/app.js`. VAD runs in an AudioWorklet (`vad-processor.js`) and is configured through `port.postMessage({type:"config", …})`. `audio-buffer.js` encodes the WAV that is sent as one binary frame per utterance. `routers/{chat,speak,transcribe,health}.py` are standalone REST endpoints; the voice UI only uses `/ws`.
+The protocol is documented in the `ws.py` module docstring. The frontend handles it in the `switch (msg.type)` in `frontend/app.js`. VAD runs in an AudioWorklet (`vad-processor.js`) and is configured through `port.postMessage({type:"config", …})`. `audio-buffer.js` encodes the WAV that is sent as one binary frame per utterance. The voice UI only uses `/ws`. `routers/chat.py` (`POST /chat`) runs the same graph in text-in mode and turns emitted messages into SSE events; `routers/{speak,transcribe,health}.py` are standalone REST endpoints.
 
 ## Gotchas
 

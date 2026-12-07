@@ -18,7 +18,7 @@ https://github.com/user-attachments/assets/5a32b240-d3aa-424b-89f1-78f3c4b69aec
 - **Streaming transcription** — faster-whisper segments appear progressively as you speak
 - **Conversational AI** — llama3.1:8b via Ollama responds naturally in real time (streaming tokens)
 - **Provider switching** — runtime swap between local (Ollama / Whisper / Kokoro) and OpenAI / Groq via the ⚙ settings modal; API keys stored in localStorage
-- **Grammar feedback** — a separate LLM node detects errors and gives a one-sentence friendly correction
+- **Grammar feedback** — the same LLM reply carries a one-sentence friendly correction after a `GRAMMAR:` marker; it is shown in its own bubble and never spoken
 - **Sentence-level TTS** — Kokoro-82M starts speaking each sentence as soon as it's generated, overlapping with the LLM still writing the next one
 - **Barge-in** — speaking over the agent cancels the LLM stream, drains the TTS queue, and tells the browser to drop any audio still playing
 - **Smart conversation memory** — stores up to 50 turns in Redis; retrieves the last 4 turns + up to 3 topically relevant older turns on each request
@@ -38,27 +38,23 @@ Phone / Browser
   nginx :3000
       │  /ws  proxy
       ▼
-FastAPI WebSocket /ws
+FastAPI WebSocket /ws   (one LangGraph run per utterance)
       │
-      ├─ 1. faster-whisper (STT, streaming segments)
+  transcribe_node ── faster-whisper (streams segments) ──(silence)──► end
       │
-      └─ 2. LangGraph pipeline
-               transcribe_node
-                    │
-               grammar_check_node  ── Ollama (YES/NO)
-                    │
-               llm_response_node   ── Ollama (streaming tokens)
-                    │
-          ┌─── grammar error? ───┐
-         YES                    NO
-          │                      │
-     feedback_node          (skip)
-          │
-       tts_node  (skipped — ws.py handles TTS per-sentence)
-                    │
-      sentence-level TTS  ── Speaches / Kokoro-82M
-      (fires for each sentence while LLM is still writing)
+  load_context_node ── Redis (recent + relevant history, learner facts)
+      │
+      ├──► llm_response_node ── Ollama / OpenAI / Groq (streaming tokens;
+      │         │                reply + optional "GRAMMAR:" correction)
+      │         │ each finished sentence
+      │         ▼
+      └──► tts_node ── Speaches / Kokoro-82M (runs in parallel, speaks
+                │      each sentence while the LLM is still writing)
+                ▼
+  save_turn_node ── Redis (history) + background fact extraction
 ```
+
+Nodes stream their messages (transcript, tokens, feedback, audio) straight to the browser, so a LangSmith trace shows the whole turn — STT, LLM and every TTS call — under one run.
 
 **Services (all Docker):**
 
@@ -210,7 +206,7 @@ dev.bat phone-stop   # stop tunnel + containers
 1. Sign up at [smith.langchain.com](https://smith.langchain.com/) (free)
 2. Add your API key to `.env`
 3. Restart: `dev.bat restart`
-4. Every conversation turn appears as a traced run with per-node timings
+4. Every conversation turn appears as one `voice_turn` run: transcription, context loading, the LLM call, each TTS sentence and the memory write, with timings. Raw audio is never uploaded.
 
 ---
 
@@ -222,6 +218,8 @@ Visualise and debug the pipeline interactively:
 dev.bat studio
 # Then open: https://smith.langchain.com/studio/?baseUrl=http://localhost:2024
 ```
+
+Studio runs the graph in text-in mode: give `current_input`, `session_id` and `user_id`. There is no microphone or speaker there, so STT and TTS are skipped.
 
 ---
 
@@ -254,11 +252,16 @@ For Ollama GPU passthrough, add under the `ollama` service:
 local-voice-agent/
 ├── backend/
 │   ├── graph/
-│   │   ├── nodes.py          # LangGraph nodes (transcribe, grammar, LLM, feedback, TTS)
+│   │   ├── nodes.py          # LangGraph nodes (transcribe, load context, LLM, TTS, save turn)
 │   │   ├── pipeline.py       # Graph definition & routing
-│   │   └── state.py          # AgentState TypedDict
+│   │   ├── state.py          # AgentState TypedDict
+│   │   ├── runtime.py        # TurnIO: per-turn audio, services, emit callback
+│   │   ├── reply_stream.py   # Hides the GRAMMAR: correction, cuts sentences for TTS
+│   │   ├── facts.py          # Long-term learner facts (extract + dedup)
+│   │   └── llm_router.py     # Free-tier provider fallback chain
 │   ├── routers/
-│   │   └── ws.py             # WebSocket endpoint + sentence-level TTS streaming
+│   │   ├── ws.py             # WebSocket endpoint: runs the graph, handles barge-in
+│   │   └── chat.py           # POST /chat: same graph, text in, SSE out
 │   ├── services/
 │   │   ├── redis_memory.py   # Conversation history (recency + keyword retrieval)
 │   │   ├── speaches.py       # TTS client
