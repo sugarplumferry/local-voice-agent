@@ -133,6 +133,22 @@ The protocol is documented in the `ws.py` module docstring. The frontend handles
 - `config.py` defaults `ollama_model` to `qwen3:8b`, but `.env.example` sets `llama3.1:8b`. The value in `.env` wins.
 - `_reference/` is gitignored, private prototype code. Don't modify it, and don't treat it as part of the app.
 
+## Rules and what enforces them
+
+When you are corrected for a mistake, fix it and add a row. A row enforced only by "this file" is a candidate for a real check; drop a row once its mistake can't happen.
+
+| Rule | Past mistake | Enforced by |
+|---|---|---|
+| Files must not be committed cut off | `69ddb02`, `2465f5c` | `tools/check_files.py`: Claude Code hook on Edit/Write and `git commit`, `dev.ps1 test`, CI |
+| Every state field is declared in `AgentState` | `d0de06b` → `deb55de` (`user_facts` dropped) | `pipeline.NODES` wrapper raises `UndeclaredStateKey`; `test_initial_state_sets_every_declared_field` |
+| Parallel nodes writing the same field need a reducer | `a538944` (`node_timings`) | LangGraph raises `INVALID_CONCURRENT_GRAPH_UPDATE`; the integration tests run both nodes |
+| No marker text or merged sentences reach the bubble or TTS | `c8f496a`, `5fb43c3` | `ReplyStreamer` is the only splitter; its tests feed every two-chunk split |
+| Cancelled turns leave no work running | `8ed56f2`, `22be9aa` | `test_whisper_stt.py` cancel tests; barge-in tests in `test_ws_protocol.py` |
+| No LLM retry after the first token | `cc2dc67` | `test_ws_protocol.py` mid-stream failure test |
+| Python 3.11+ for the stream writer | local 3.10 venv | `graph/runtime.py` refuses to import on 3.10 |
+| Prompt/model changes come with before/after eval numbers | — | this file only (judgment call) |
+| Commit to `master`, no branches unless asked | — | this file only (operator preference) |
+
 ## Conventions
 
 - **Python:** 3.11 (Docker image and CI). `ruff` is the linter and formatter (`backend/ruff.toml`, line length 120); CI fails on `ruff check` or `ruff format --check`. Use built-in generics and `X | None`, not `Optional`.
