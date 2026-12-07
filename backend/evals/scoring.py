@@ -9,6 +9,7 @@ always score the same.
 
 import re
 import statistics
+from collections import Counter
 from dataclasses import asdict, dataclass, field
 
 # The format SYSTEM_PROMPT asks for:  By the way, you could say: "<corrected>"
@@ -70,6 +71,7 @@ class CaseResult:
     ttft_s: float | None
     total_s: float
     error: str | None = None  # exception text when the call itself failed
+    llm_used: str | None = None  # which candidate answered (free fallback chain only)
     flags: list[str] = field(default_factory=list)
 
     @property
@@ -159,6 +161,7 @@ def summarize(results: list[CaseResult]) -> dict:
             "total_p95": _pct([r.total_s for r in ok], 0.95),
         },
         "by_type": by_type,
+        "answered_by": dict(Counter(r.llm_used for r in ok if r.llm_used)),
     }
 
 

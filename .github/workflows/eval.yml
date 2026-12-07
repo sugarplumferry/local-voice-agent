@@ -2,13 +2,20 @@ name: LLM eval
 
 # Manual only: it calls a real LLM (costs time/quota and results vary run to run),
 # so it does not run on every push. Start it from the Actions tab.
-# Needs a repository secret GROQ_API_KEY (Settings → Secrets and variables → Actions).
+# Needs repository secrets for the providers you use: GROQ_API_KEY, CEREBRAS_API_KEY,
+# GEMINI_API_KEY (Settings → Secrets and variables → Actions). Free tiers allow ~30
+# requests/min; run_eval throttles and waits out 429s instead of failing.
 on:
   workflow_dispatch:
     inputs:
+      provider:
+        description: "Provider (free = the production fallback chain)"
+        type: choice
+        options: [groq, gemini, mistral, cerebras, free]
+        default: groq
       model:
-        description: Groq model
-        default: openai/gpt-oss-20b
+        description: Model (blank = default from config.py)
+        default: ""
       repeat:
         description: Runs per case
         default: "1"
@@ -19,7 +26,7 @@ permissions:
 jobs:
   grammar-eval:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     defaults:
       run:
         working-directory: backend
@@ -37,8 +44,14 @@ jobs:
       - name: Run eval
         env:
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          CEREBRAS_API_KEY: ${{ secrets.CEREBRAS_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          MISTRAL_API_KEY: ${{ secrets.MISTRAL_API_KEY }}
           LANGCHAIN_TRACING_V2: "false"
-        run: python -m evals.run_eval --provider groq --model "${{ inputs.model }}" --repeat "${{ inputs.repeat }}" --out evals/reports/report.json
+          PROVIDER: ${{ inputs.provider }}
+          MODEL: ${{ inputs.model }}
+          REPEAT: ${{ inputs.repeat }}
+        run: python -m evals.run_eval --provider "$PROVIDER" ${MODEL:+--model "$MODEL"} --repeat "$REPEAT" --out evals/reports/report.json
 
       - name: Upload report
         if: always()

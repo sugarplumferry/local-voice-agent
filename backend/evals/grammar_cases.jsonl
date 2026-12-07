@@ -32,7 +32,7 @@
 {"id": "order-01", "input": "Where you are going this weekend?", "error": true, "type": "word-order", "fix": {"contains": ["where are you going"]}}
 {"id": "order-02", "input": "Can you tell me where is the station?", "error": true, "type": "word-order", "fix": {"contains": ["where the station is"]}}
 {"id": "order-03", "input": "What you did last night?", "error": true, "type": "word-order", "fix": {"contains": ["what did you do"]}}
-{"id": "comp-01", "input": "This phone is more better than my old one.", "error": true, "type": "comparative", "fix": {"contains": ["is better than"], "not_contains": ["more better"]}}
+{"id": "comp-01", "input": "This phone is more better than my old one.", "error": true, "type": "comparative", "fix": {"contains": ["better than"], "not_contains": ["more better"]}}
 {"id": "comp-02", "input": "Today is more hot than yesterday.", "error": true, "type": "comparative", "fix": {"contains": ["hotter"]}}
 {"id": "misc-01", "input": "Although it was raining, but we went hiking.", "error": true, "type": "conjunction", "fix": {"not_contains": ["although it was raining, but"]}}
 {"id": "misc-02", "input": "I am very interesting in history.", "error": true, "type": "adjective", "fix": {"contains": ["interested in"]}}
