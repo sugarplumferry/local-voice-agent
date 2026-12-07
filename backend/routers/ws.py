@@ -8,8 +8,8 @@ Protocol (all JSON except the binary WAV frames):
     text  {type: "voice_state",  active: bool}   — frontend VAD: is the user talking
     bytes  <raw WAV audio for one utterance>
 
-  Server → Client (all but stop_playback/done/error are sent by graph nodes
-  through TurnIO.emit — see graph/pipeline.py)
+  Server → Client (all but stop_playback/done/error are written by graph nodes
+  with LangGraph's stream writer — see graph/pipeline.py)
     {type: "transcript_update", text: str}   — progressive segment
     {type: "transcript",        text: str}   — final confirmed transcript
     {type: "token",             content: str}
@@ -27,7 +27,7 @@ import logging
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
 from graph.pipeline import pipeline
-from graph.runtime import TURN_KEY, TurnIO
+from graph.runtime import TurnIO
 from graph.state import new_turn_state
 from services.redis_memory import RedisMemory
 from services.speaches import SpeachesService
@@ -175,13 +175,13 @@ async def _handle_utterance(
     session_state: dict,
 ) -> None:
     """Run one voice turn through the graph. The nodes stream every protocol
-    message themselves (via TurnIO.emit); this only adds `error` and `done`.
+    message themselves (stream_mode="custom"); this forwards them as-is and
+    adds only `error` and `done`.
 
     Barge-in cancels the task running this coroutine; LangGraph then cancels
     the running nodes, and CancelledError propagates to the websocket loop."""
     pipeline_config = providers["pipeline_config"]
     turn = TurnIO(
-        emit=lambda msg: _send(ws, msg),
         audio=wav_bytes,
         stt=providers["stt"],
         tts=providers["tts"],
@@ -190,13 +190,19 @@ async def _handle_utterance(
     )
     config = {
         **pipeline_config,
-        "configurable": {**pipeline_config.get("configurable", {}), TURN_KEY: turn},
         "run_name": "voice_turn",
         "metadata": {**pipeline_config.get("metadata", {}), "session_id": session_id, "user_id": user_id},
     }
 
+    final: dict = {}
     try:
-        final = await pipeline.ainvoke(new_turn_state(session_id, user_id), config=config)
+        async for mode, chunk in pipeline.astream(
+            new_turn_state(session_id, user_id), config=config, context=turn, stream_mode=["custom", "values"]
+        ):
+            if mode == "custom":
+                await _send(ws, chunk)
+            else:
+                final = chunk
     except Exception as exc:
         logger.exception("Voice turn failed")
         await _send(ws, {"type": "error", "message": str(exc)})

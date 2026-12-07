@@ -2,45 +2,48 @@
 Per-turn I/O that the graph needs but that must not live in AgentState.
 
 The caller (the /ws handler, /chat) builds one TurnIO per turn and passes it
-as config["configurable"]["turn"]. It holds:
-  - emit: sends a protocol message ({"type": "token", ...}) to the client
-    while a node is still running;
+as the LangGraph run context: `pipeline.astream(state, config, context=turn)`.
+Nodes read it from `runtime.context`. It holds:
   - the audio bytes and the STT/TTS services picked for this connection;
   - the sentence queue between llm_response_node and tts_node, which run in
     parallel so speech starts while the model is still writing;
-  - per-connection state (user_speaking, last_feedback).
+  - per-connection state (user_speaking, last_feedback), which the websocket
+    loop updates while the graph is running.
 
-Why not state: state is traced to LangSmith (raw audio must not be uploaded)
-and should hold plain data. LangGraph leaves objects in configurable out of
-trace metadata.
+Nodes send protocol messages ({"type": "token", ...}) to the client with
+`runtime.stream_writer`; the caller reads them with stream_mode="custom".
+The writer needs contextvars that async nodes only get on Python 3.11+.
 
-Why emit instead of LangGraph's stream writer: the writer needs contextvars
-that async nodes only get on Python 3.11+, and a callback is easier to test.
+Why not state: state is traced to LangSmith (raw audio must not be uploaded),
+should hold plain data, and is a snapshot (session changes made by the
+websocket loop mid-run would not be seen). Parallel nodes also cannot see
+each other's state updates until both finish, so the sentence queue can't
+live there either.
 
-Without a TurnIO (LangGraph Studio, direct node calls in evals) every node
-still runs: nothing is emitted, STT and TTS are skipped.
+Without a context (LangGraph Studio, direct node calls in evals) every node
+still runs: STT and TTS are skipped. In Studio the token / feedback messages
+still stream (Studio shows custom stream events); a direct node call outside
+a graph has no writer, so they are dropped.
 """
 
 import asyncio
+import sys
 import time
-from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
 
 from langchain_core.runnables import RunnableConfig
+from langgraph.runtime import Runtime
+from langgraph.types import StreamWriter
 
-TURN_KEY = "turn"
-
-Emit = Callable[[dict], Awaitable[Any]]
-
-
-async def _drop(_msg: dict) -> None:
-    return None
+if sys.version_info < (3, 11):  # noqa: UP036 # pragma: no cover — the guard is for a local 3.10 venv
+    # Otherwise the first streamed message fails with LangGraph's
+    # "Called get_config outside of a runnable context".
+    raise RuntimeError("Python 3.11+ is required: async nodes use LangGraph's stream writer (contextvars).")
 
 
 @dataclass
 class TurnIO:
-    emit: Emit = _drop
     audio: bytes | None = None
     stt: Any = None  # has transcribe_streaming(bytes, language=) -> async iterator of str
     tts: Any = None  # has text_to_speech(str) -> bytes
@@ -49,16 +52,24 @@ class TurnIO:
     sentences: asyncio.Queue = field(default_factory=asyncio.Queue)  # str, then None when the reply ends
 
 
-def get_turn(config: RunnableConfig | None) -> TurnIO:
-    turn = ((config or {}).get("configurable") or {}).get(TURN_KEY)
-    return turn if turn is not None else TurnIO()
+def _drop(_msg: Any) -> None:
+    return None
+
+
+def turn_io(runtime: Runtime[TurnIO] | None) -> tuple[TurnIO, StreamWriter]:
+    """The caller's TurnIO and the writer that streams messages to it. Without
+    a context (Studio) an inert TurnIO; for a direct node call outside a graph
+    (runtime None) also a writer that drops everything."""
+    if runtime is None:
+        return TurnIO(), _drop
+    return (runtime.context if runtime.context is not None else TurnIO()), runtime.stream_writer
 
 
 def llm_config(config: RunnableConfig | None) -> RunnableConfig:
-    """The provider choice from `config`, without the TurnIO or LangGraph
-    internals — for LLM calls that outlive the graph run (fact extraction)."""
+    """The provider choice from `config`, without LangGraph internals — for LLM
+    calls that outlive the graph run (fact extraction)."""
     configurable = (config or {}).get("configurable") or {}
-    return {"configurable": {k: v for k, v in configurable.items() if k != TURN_KEY and not k.startswith("__")}}
+    return {"configurable": {k: v for k, v in configurable.items() if not k.startswith("__")}}
 
 
 async def wait_user_silent(session: dict, grace_s: float) -> None:

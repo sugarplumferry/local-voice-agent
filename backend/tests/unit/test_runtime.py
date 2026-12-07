@@ -11,8 +11,9 @@ What these protect:
 import asyncio
 
 import pytest
+from langgraph.runtime import Runtime
 
-from graph.runtime import TURN_KEY, TurnIO, get_turn, llm_config, wait_user_silent
+from graph.runtime import TurnIO, llm_config, turn_io, wait_user_silent
 
 # ─── Waiting for the user to stop talking ────────────────────────────────────
 
@@ -45,22 +46,26 @@ class TestWaitUserSilent:
 
 
 class TestConfigHelpers:
-    def test_get_turn_without_turnio_gives_an_inert_default(self):
-        turn = get_turn({})
+    @pytest.mark.parametrize("runtime", [None, Runtime(context=None)], ids=["direct call", "no context (Studio)"])
+    def test_without_a_context_the_turn_is_inert_and_writes_are_dropped(self, runtime):
+        turn, write = turn_io(runtime)
 
         assert turn.audio is None and turn.stt is None and turn.tts is None
+        write({"type": "token", "content": "dropped"})  # must not raise
 
-    def test_get_turn_returns_the_callers_turnio(self):
-        turn = TurnIO(audio=b"wav")
+    def test_returns_the_callers_turnio_and_writer(self):
+        turn, sent = TurnIO(audio=b"wav"), []
 
-        assert get_turn({"configurable": {TURN_KEY: turn}}) is turn
+        got, write = turn_io(Runtime(context=turn, stream_writer=sent.append))
+        write({"type": "token"})
 
-    def test_llm_config_keeps_provider_and_drops_turn_and_internals(self):
+        assert got is turn and sent == [{"type": "token"}]
+
+    def test_llm_config_keeps_provider_and_drops_internals(self):
         config = {
             "configurable": {
                 "llm_provider": "groq",
                 "llm_model": "m",
-                TURN_KEY: TurnIO(),
                 "__pregel_runtime": object(),
             },
             "callbacks": ["tracer"],

@@ -219,7 +219,7 @@ dev.bat studio
 # Then open: https://smith.langchain.com/studio/?baseUrl=http://localhost:2024
 ```
 
-Studio runs the graph in text-in mode: give `current_input`, `session_id` and `user_id`. There is no microphone or speaker there, so STT and TTS are skipped.
+Studio runs the graph in text-in mode: give `current_input`, `session_id` and `user_id`. There is no microphone or speaker there, so STT and TTS are skipped; the reply tokens and the grammar correction still stream live.
 
 ---
 
@@ -255,7 +255,7 @@ local-voice-agent/
 │   │   ├── nodes.py          # LangGraph nodes (transcribe, load context, LLM, TTS, save turn)
 │   │   ├── pipeline.py       # Graph definition & routing
 │   │   ├── state.py          # AgentState TypedDict
-│   │   ├── runtime.py        # TurnIO: per-turn audio, services, emit callback
+│   │   ├── runtime.py        # TurnIO: per-turn audio and services (the run context)
 │   │   ├── reply_stream.py   # Hides the GRAMMAR: correction, cuts sentences for TTS
 │   │   ├── facts.py          # Long-term learner facts (extract + dedup)
 │   │   └── llm_router.py     # Free-tier provider fallback chain

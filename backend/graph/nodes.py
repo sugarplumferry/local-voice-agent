@@ -7,12 +7,13 @@ from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langchain_core.runnables import RunnableConfig
 from langchain_ollama import ChatOllama
 from langgraph.graph import END
+from langgraph.runtime import Runtime
 
 from config import settings
 from services.redis_memory import RedisMemory
 
 from .reply_stream import GRAMMAR_MARKER, ReplyStreamer
-from .runtime import get_turn, llm_config, wait_user_silent
+from .runtime import TurnIO, llm_config, turn_io, wait_user_silent
 from .state import AgentState
 
 logger = logging.getLogger(__name__)
@@ -200,17 +201,18 @@ def _build_chat_messages(state: AgentState) -> list:
 
 # ---------------------------------------------------------------------------
 # The nodes. Graph: transcribe → load_context → (llm_response ∥ tts) → save_turn.
-# Each node reads its per-turn I/O (emit, services, sentence queue) from
-# config["configurable"]["turn"] — see runtime.py.
+# Each node reads its per-turn I/O (audio, services, sentence queue) from
+# runtime.context and streams protocol messages with runtime.stream_writer —
+# see runtime.py. `runtime` defaults to None so evals can call a node directly.
 # ---------------------------------------------------------------------------
 
 
-async def transcribe_node(state: AgentState, config: RunnableConfig) -> dict:
+async def transcribe_node(state: AgentState, config: RunnableConfig, runtime: Runtime[TurnIO] | None = None) -> dict:
     """Speech → text, streaming each Whisper segment to the client.
 
     Text-in mode (LangGraph Studio, /chat): current_input is already set and
     there is no audio, so there is nothing to do."""
-    turn = get_turn(config)
+    turn, write = turn_io(runtime)
     if state.get("current_input") or turn.audio is None:
         return {"current_input": (state.get("current_input") or "").strip()}
 
@@ -218,7 +220,7 @@ async def transcribe_node(state: AgentState, config: RunnableConfig) -> dict:
     text = ""
     async for segment in turn.stt.transcribe_streaming(turn.audio, language=settings.whisper_language):
         text += segment
-        await turn.emit({"type": "transcript_update", "text": text.strip()})
+        write({"type": "transcript_update", "text": text.strip()})
     elapsed = round(time.perf_counter() - start, 4)
     text = text.strip()
 
@@ -230,7 +232,7 @@ async def transcribe_node(state: AgentState, config: RunnableConfig) -> dict:
         await wait_user_silent(turn.session, grace_s=0.3)
         logger.info("Resumed (user paused)")
     if text:
-        await turn.emit({"type": "transcript", "text": text})
+        write({"type": "transcript", "text": text})
 
     return {"current_input": text, "node_timings": {**state["node_timings"], "transcribe_node": elapsed}}
 
@@ -240,19 +242,19 @@ def after_transcribe(state: AgentState) -> str:
     return "load_context_node" if state.get("current_input") else END
 
 
-async def load_context_node(state: AgentState, config: RunnableConfig) -> dict:
+async def load_context_node(state: AgentState, config: RunnableConfig, runtime: Runtime[TurnIO] | None = None) -> dict:
     """Recent + keyword-relevant history for this session, and the learner's
     long-term facts."""
-    memory = get_turn(config).memory or _memory
+    memory = turn_io(runtime)[0].memory or _memory
     messages = await memory.get_relevant_messages(state["session_id"], state["current_input"])
     user_facts = await memory.get_user_facts(state.get("user_id") or state["session_id"])
     return {"messages": messages, "user_facts": user_facts}
 
 
-async def _show(turn, released: tuple[str, list[str]]) -> None:
+def _show(turn: TurnIO, write, released: tuple[str, list[str]]) -> None:
     visible, sentences = released
     if visible:
-        await turn.emit({"type": "token", "content": visible})
+        write({"type": "token", "content": visible})
     for sentence in sentences:
         turn.sentences.put_nowait(sentence)
 
@@ -261,9 +263,9 @@ async def _show(turn, released: tuple[str, list[str]]) -> None:
 # is present, appends a GRAMMAR: correction line. ReplyStreamer keeps the
 # correction out of the chat bubble and out of TTS. Wrapped in a
 # classify-and-retry loop so transient LLM failures don't kill the turn.
-async def llm_response_node(state: AgentState, config: RunnableConfig) -> dict:
+async def llm_response_node(state: AgentState, config: RunnableConfig, runtime: Runtime[TurnIO] | None = None) -> dict:
     start = time.perf_counter()
-    turn = get_turn(config)
+    turn, write = turn_io(runtime)
     llm = _get_llm(config, temperature=0.7, streaming=True)
     messages = _build_chat_messages(state)
     reply = ReplyStreamer()
@@ -276,7 +278,7 @@ async def llm_response_node(state: AgentState, config: RunnableConfig) -> dict:
                 async for chunk in llm.astream(messages, config=config):
                     if chunk.content:
                         chunks.append(chunk.content)
-                        await _show(turn, reply.feed(chunk.content))
+                        _show(turn, write, reply.feed(chunk.content))
                     llm_used = llm_used or getattr(chunk, "response_metadata", {}).get("llm_candidate")
                 break
             except BaseException as exc:  # noqa: BLE001 — we classify below
@@ -302,7 +304,7 @@ async def llm_response_node(state: AgentState, config: RunnableConfig) -> dict:
                     exc,
                 )
                 await asyncio.sleep(wait)
-        await _show(turn, reply.finish())
+        _show(turn, write, reply.finish())
     finally:
         turn.sentences.put_nowait(None)  # tts_node stops, even if we failed
 
@@ -312,7 +314,7 @@ async def llm_response_node(state: AgentState, config: RunnableConfig) -> dict:
         # Small LLMs sometimes repeat a correction from earlier in the history
         # when the current sentence is fine; never show the same one twice in a row.
         if feedback_text != turn.session.get("last_feedback"):
-            await turn.emit({"type": "feedback", "content": feedback_text})
+            write({"type": "feedback", "content": feedback_text})
             turn.session["last_feedback"] = feedback_text
         else:
             logger.info("Suppressed duplicate feedback: %r", feedback_text)
@@ -331,8 +333,8 @@ async def llm_response_node(state: AgentState, config: RunnableConfig) -> dict:
 
 # Runs in parallel with llm_response_node: speaks each sentence as soon as the
 # LLM finishes it, in order. A failed sentence is skipped, not fatal.
-async def tts_node(state: AgentState, config: RunnableConfig) -> dict:
-    turn = get_turn(config)
+async def tts_node(state: AgentState, runtime: Runtime[TurnIO] | None = None) -> dict:
+    turn, write = turn_io(runtime)
     if turn.tts is None:
         return {}  # Studio / evals: no speech
 
@@ -342,7 +344,7 @@ async def tts_node(state: AgentState, config: RunnableConfig) -> dict:
             t0 = time.perf_counter()
             audio_bytes = await turn.tts.text_to_speech(sentence)
             spent += time.perf_counter() - t0
-            await turn.emit({"type": "audio", "content": base64.b64encode(audio_bytes).decode()})
+            write({"type": "audio", "content": base64.b64encode(audio_bytes).decode()})
         except Exception:
             logger.exception("TTS error for chunk: %r", sentence)
 
@@ -352,13 +354,13 @@ async def tts_node(state: AgentState, config: RunnableConfig) -> dict:
 _background: set[asyncio.Task] = set()  # keeps fire-and-forget tasks from being garbage-collected
 
 
-async def save_turn_node(state: AgentState, config: RunnableConfig) -> dict:
+async def save_turn_node(state: AgentState, config: RunnableConfig, runtime: Runtime[TurnIO] | None = None) -> dict:
     """Store the turn in the session history, then start long-term fact
     extraction in the background (it must not delay `done`)."""
     response_text = state.get("response_text")
     if not response_text:
         return {}
-    memory = get_turn(config).memory or _memory
+    memory = turn_io(runtime)[0].memory or _memory
     await memory.add_turn(state["session_id"], state["current_input"], response_text)
 
     from . import facts  # imported here: facts imports this module

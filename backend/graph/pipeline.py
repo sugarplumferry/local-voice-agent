@@ -9,8 +9,9 @@ One voice turn as a LangGraph graph:
                             ▼
                         save_turn ─► END
 
-Nodes stream protocol messages to the client through TurnIO.emit (see
-graph/runtime.py); the caller only forwards them and sends `done`.
+The caller passes a TurnIO as the run context and reads the protocol messages
+the nodes write with `stream_mode="custom"` (see graph/runtime.py); it only
+forwards them and sends `done`.
 """
 
 from langgraph.graph import END, START, StateGraph
@@ -23,11 +24,12 @@ from .nodes import (
     transcribe_node,
     tts_node,
 )
+from .runtime import TurnIO
 from .state import AgentState
 
 
 def build_pipeline():
-    g = StateGraph(AgentState)
+    g = StateGraph(AgentState, context_schema=TurnIO)
 
     g.add_node("transcribe_node", transcribe_node)
     g.add_node("load_context_node", load_context_node)
