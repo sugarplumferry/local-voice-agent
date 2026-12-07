@@ -129,7 +129,7 @@ The protocol is documented in the `ws.py` module docstring. The frontend handles
 
 ## Gotchas
 
-- **Files have been silently truncated before.** An NTFS/edit-sync issue cut off the ends of `nodes.py`, `ws.py` and `app.js` (see commits `69ddb02`, `2465f5c`). After editing a large file, check that its tail is intact, e.g. `node --check` for JS or `python -m py_compile` for Python.
+- **Files have been silently truncated before** (`69ddb02`, `2465f5c`: `nodes.py`, `ws.py`, `redis_memory.py`, `app.js`; two of them still compiled). `tools/check_files.py` now catches it: a text file not ending in a newline, a Python or JS syntax error. It runs as a Claude Code hook after every Edit/Write and before every `git commit` (`.claude/settings.json`), in `dev.ps1 test` and in CI. If it fires, restore the file's end from `git show HEAD:<path>`; don't just append a newline.
 - `config.py` defaults `ollama_model` to `qwen3:8b`, but `.env.example` sets `llama3.1:8b`. The value in `.env` wins.
 - `_reference/` is gitignored, private prototype code. Don't modify it, and don't treat it as part of the app.
 

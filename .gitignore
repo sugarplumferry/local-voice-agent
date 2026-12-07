@@ -22,8 +22,9 @@ backend/.langgraph_api/
 .DS_Store
 Thumbs.db
 
-# Claude Code project memory
-.claude/
+# Claude Code: personal settings stay local; the shared hooks (settings.json) are tracked
+.claude/*
+!.claude/settings.json
 
 # Reference files (private)
 _reference/

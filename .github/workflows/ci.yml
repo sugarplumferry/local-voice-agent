@@ -54,7 +54,7 @@ jobs:
           coverage report --format=markdown >> "$GITHUB_STEP_SUMMARY" || true
 
   frontend:
-    name: Frontend (syntax check)
+    name: Frontend + truncated files
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -64,5 +64,7 @@ jobs:
         with:
           node-version: "22"
 
-      - name: node --check
-        run: for f in frontend/*.js; do echo "$f"; node --check "$f"; done
+      - name: Truncated files + JS syntax (tools/check_files.py, same as dev.ps1 test and the Claude Code hooks)
+        # Every tracked file must end with a newline; JS goes through node --check, Python is
+        # parsed (the backend job's ruff covers it too). Catches edits cut off mid-write.
+        run: python3 tools/check_files.py $(git ls-files)
