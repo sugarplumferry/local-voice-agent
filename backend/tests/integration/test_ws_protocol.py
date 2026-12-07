@@ -33,14 +33,14 @@ def env(monkeypatch) -> Env:
     stt, tts, llm = FakeSTT(), FakeTTS(), ScriptedLLM()
     extract_calls: list = []
 
-    async def fake_extract(*args):
+    async def fake_extract(*args, **kwargs):
         extract_calls.append(args)
 
     monkeypatch.setattr(ws_module, "whisper_service", stt)
     monkeypatch.setattr(ws_module, "_speaches", tts)
     monkeypatch.setattr("graph.nodes._get_llm", llm)
     monkeypatch.setattr(ws_module._memory, "_redis", fake_aioredis.FakeRedis(decode_responses=True))
-    monkeypatch.setattr(ws_module, "_extract_and_store_facts", fake_extract)
+    monkeypatch.setattr("graph.facts.extract_and_store_facts", fake_extract)
     return Env(stt, tts, llm, extract_calls)
 
 

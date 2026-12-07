@@ -81,6 +81,7 @@ async def main(args: argparse.Namespace) -> int:
     from evals.scoring import THRESHOLDS, check_thresholds, result_to_dict, score_case, summarize
     from graph.llm_router import is_rate_limit, retry_after_seconds
     from graph.nodes import SYSTEM_PROMPT, llm_response_node
+    from graph.state import new_turn_state
 
     configurable: dict = {}
     model = settings.ollama_model
@@ -115,18 +116,7 @@ async def main(args: argparse.Namespace) -> int:
                 self.at = time.perf_counter()
 
     async def run_case(case: dict):
-        state = {
-            "messages": [],
-            "current_input": case["input"],
-            "grammar_error": False,
-            "feedback_text": None,
-            "response_text": None,
-            "node_timings": {},
-            "session_id": "eval",
-            "audio_output": None,
-            "skip_tts": True,
-            "user_facts": [],
-        }
+        state = new_turn_state("eval", "eval", current_input=case["input"])
         first = FirstToken()
         config = {
             "configurable": configurable,

@@ -8,27 +8,43 @@ def _merge_dicts(a: dict, b: dict) -> dict:
 
 
 class AgentState(TypedDict):
-    # Full conversation history stored in / restored from Redis
-    messages: list[dict]
-    # Current user text input
-    current_input: str
-    # Whether a grammar error was detected
-    grammar_error: bool
-    # Friendly correction text (set only when grammar_error is True)
-    feedback_text: str | None
-    # LLM response text
-    response_text: str | None
-    # Per-node elapsed seconds — Annotated so parallel nodes can both update it
-    node_timings: Annotated[dict[str, float], _merge_dicts]
-    # Redis session identifier
+    """Plain, traceable data for one turn. Every field a node reads or writes
+    must be declared here, or LangGraph silently drops it.
+
+    Raw audio and services do NOT belong here — they travel in TurnIO
+    (graph/runtime.py) so they are never uploaded to LangSmith."""
+
+    # Redis keys: short-term history per session, long-term facts per user
     session_id: str
-    # Base64-encoded WAV audio from TTS (None if TTS was skipped/failed)
-    audio_output: str | None
-    # Set True by the WebSocket handler to skip in-graph TTS (handled externally)
-    skip_tts: bool
-    # Long-term cross-session facts about the user, loaded from Redis by the
-    # WebSocket handler. Must be declared here or LangGraph drops it from state
-    # before it reaches llm_response_node.
+    user_id: str
+    # What the learner said (set by transcribe_node, or given in text-in mode)
+    current_input: str
+    # Context loaded by load_context_node
+    messages: list[dict]
     user_facts: list[str]
-    # Which free-tier candidate answered (FallbackChatModel only, else None).
+    # LLM output, split at the GRAMMAR: marker
+    response_text: str | None
+    feedback_text: str | None
+    grammar_error: bool
+    # Which free-tier candidate answered (FallbackChatModel only, else None)
     llm_used: str | None
+    # Per-node elapsed seconds — merged, because llm_response_node and tts_node
+    # run in parallel and both report
+    node_timings: Annotated[dict[str, float], _merge_dicts]
+
+
+def new_turn_state(session_id: str, user_id: str, current_input: str = "") -> AgentState:
+    """Initial state for one turn. Leave current_input empty when the turn
+    starts from audio (transcribe_node fills it in)."""
+    return {
+        "session_id": session_id,
+        "user_id": user_id,
+        "current_input": current_input,
+        "messages": [],
+        "user_facts": [],
+        "response_text": None,
+        "feedback_text": None,
+        "grammar_error": False,
+        "llm_used": None,
+        "node_timings": {},
+    }

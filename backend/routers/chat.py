@@ -1,15 +1,27 @@
+"""
+POST /chat — one text turn through the same graph as the voice UI, streamed
+as Server-Sent Events: token*, feedback?, audio* (one per sentence), done.
+On failure the stream ends with an `error` event instead of `done`.
+"""
+
+import asyncio
 import json
+import logging
 
 from fastapi import APIRouter
 from pydantic import BaseModel
 from sse_starlette.sse import EventSourceResponse
 
 from graph.pipeline import pipeline
-from graph.state import AgentState
+from graph.runtime import TURN_KEY, TurnIO
+from graph.state import new_turn_state
 from services.redis_memory import RedisMemory
+from services.speaches import SpeachesService
 
+logger = logging.getLogger(__name__)
 router = APIRouter()
 _memory = RedisMemory()
+_speaches = SpeachesService()
 
 
 class ChatRequest(BaseModel):
@@ -19,68 +31,33 @@ class ChatRequest(BaseModel):
 
 @router.post("/chat")
 async def chat(request: ChatRequest):
-    messages = await _memory.get_messages(request.session_id)
-
-    initial_state: AgentState = {
-        "messages": messages,
-        "current_input": request.text,
-        "grammar_error": False,
-        "feedback_text": None,
-        "response_text": None,
-        "node_timings": {},
-        "session_id": request.session_id,
-        "audio_output": None,
-    }
-
     async def event_generator():
-        # Accumulate partial node outputs as the graph runs
-        accumulated: dict = {}
+        # Nodes emit protocol messages ({"type": "token", ...}) into this queue;
+        # each becomes one SSE event. None marks the end of the graph run.
+        events: asyncio.Queue[dict | None] = asyncio.Queue()
+        turn = TurnIO(emit=events.put, tts=_speaches, memory=_memory)
+        # No user_id in this API: long-term facts are scoped to the session.
+        state = new_turn_state(request.session_id, request.session_id, current_input=request.text)
 
-        async for event in pipeline.astream_events(initial_state, version="v2"):
-            kind = event["event"]
-            node = event.get("metadata", {}).get("langgraph_node", "")
+        async def run():
+            try:
+                return await pipeline.ainvoke(state, config={"configurable": {TURN_KEY: turn}, "run_name": "chat_turn"})
+            finally:
+                await events.put(None)
 
-            # Stream LLM tokens only from the main response node
-            if kind == "on_chat_model_stream" and node == "llm_response_node":
-                chunk = event["data"]["chunk"]
-                content = getattr(chunk, "content", None)
-                if content:
-                    yield {
-                        "event": "token",
-                        "data": json.dumps({"content": content}),
-                    }
+        task = asyncio.create_task(run())
+        try:
+            while (msg := await events.get()) is not None:
+                kind = msg.pop("type")
+                yield {"event": kind, "data": json.dumps(msg)}
+            final = await task
+        except Exception as exc:
+            logger.exception("Chat turn failed")
+            yield {"event": "error", "data": json.dumps({"message": str(exc)})}
+            return
+        finally:
+            task.cancel()  # client went away mid-stream: stop the graph
 
-            # Collect each node's partial state update
-            elif kind == "on_chain_end" and node:
-                output = event.get("data", {}).get("output", {})
-                if isinstance(output, dict):
-                    accumulated.update(output)
-
-        # Persist conversation turn to Redis
-        response_text = accumulated.get("response_text", "")
-        if response_text:
-            await _memory.add_turn(request.session_id, request.text, response_text)
-
-        # Send grammar feedback if present
-        feedback = accumulated.get("feedback_text")
-        if feedback:
-            yield {
-                "event": "feedback",
-                "data": json.dumps({"content": feedback}),
-            }
-
-        # Send base64 audio if TTS succeeded
-        audio = accumulated.get("audio_output")
-        if audio:
-            yield {
-                "event": "audio",
-                "data": json.dumps({"content": audio}),
-            }
-
-        # Final done event carries node timings
-        yield {
-            "event": "done",
-            "data": json.dumps({"node_timings": accumulated.get("node_timings", {})}),
-        }
+        yield {"event": "done", "data": json.dumps({"node_timings": final.get("node_timings", {})})}
 
     return EventSourceResponse(event_generator())

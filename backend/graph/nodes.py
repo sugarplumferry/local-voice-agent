@@ -1,15 +1,18 @@
 import asyncio
+import base64
 import logging
 import time
 
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langchain_core.runnables import RunnableConfig
 from langchain_ollama import ChatOllama
+from langgraph.graph import END
 
 from config import settings
-from services.speaches import SpeachesService
+from services.redis_memory import RedisMemory
 
-from .reply_stream import GRAMMAR_MARKER
+from .reply_stream import GRAMMAR_MARKER, ReplyStreamer
+from .runtime import get_turn, llm_config, wait_user_silent
 from .state import AgentState
 
 logger = logging.getLogger(__name__)
@@ -42,7 +45,8 @@ def _classify_llm_error(exc: BaseException) -> str:
     return "transient"  # default: network/5xx/timeout
 
 
-_speaches = SpeachesService()
+# Used when the caller passes no TurnIO.memory (LangGraph Studio).
+_memory = RedisMemory()
 
 SYSTEM_PROMPT = (
     "You are a friendly English speaking practice partner. "
@@ -195,66 +199,123 @@ def _build_chat_messages(state: AgentState) -> list:
 
 
 # ---------------------------------------------------------------------------
-# Node 1 – transcribe_node
+# The nodes. Graph: transcribe → load_context → (llm_response ∥ tts) → save_turn.
+# Each node reads its per-turn I/O (emit, services, sentence queue) from
+# config["configurable"]["turn"] — see runtime.py.
 # ---------------------------------------------------------------------------
-async def transcribe_node(state: AgentState) -> dict:
-    if "transcribe_node" in state["node_timings"]:
-        return {}
+
+
+async def transcribe_node(state: AgentState, config: RunnableConfig) -> dict:
+    """Speech → text, streaming each Whisper segment to the client.
+
+    Text-in mode (LangGraph Studio, /chat): current_input is already set and
+    there is no audio, so there is nothing to do."""
+    turn = get_turn(config)
+    if state.get("current_input") or turn.audio is None:
+        return {"current_input": (state.get("current_input") or "").strip()}
+
     start = time.perf_counter()
-    return {
-        "node_timings": {
-            **state["node_timings"],
-            "transcribe_node": round(time.perf_counter() - start, 4),
-        }
-    }
+    text = ""
+    async for segment in turn.stt.transcribe_streaming(turn.audio, language=settings.whisper_language):
+        text += segment
+        await turn.emit({"type": "transcript_update", "text": text.strip()})
+    elapsed = round(time.perf_counter() - start, 4)
+    text = text.strip()
+
+    if text and turn.session.get("user_speaking"):
+        # The user is still mid-sentence: hold the transcript. If they keep
+        # talking, the next utterance cancels this turn (barge-in) and the
+        # frontend resends the combined audio, so one thought stays one turn.
+        logger.info("Holding transcript — user still speaking after transcribe (%ss)", elapsed)
+        await wait_user_silent(turn.session, grace_s=0.3)
+        logger.info("Resumed (user paused)")
+    if text:
+        await turn.emit({"type": "transcript", "text": text})
+
+    return {"current_input": text, "node_timings": {**state["node_timings"], "transcribe_node": elapsed}}
 
 
-# ---------------------------------------------------------------------------
-# Node 2 – llm_response_node
+def after_transcribe(state: AgentState) -> str:
+    """Silence or noise (empty transcript) ends the turn without an LLM call."""
+    return "load_context_node" if state.get("current_input") else END
+
+
+async def load_context_node(state: AgentState, config: RunnableConfig) -> dict:
+    """Recent + keyword-relevant history for this session, and the learner's
+    long-term facts."""
+    memory = get_turn(config).memory or _memory
+    messages = await memory.get_relevant_messages(state["session_id"], state["current_input"])
+    user_facts = await memory.get_user_facts(state.get("user_id") or state["session_id"])
+    return {"messages": messages, "user_facts": user_facts}
+
+
+async def _show(turn, released: tuple[str, list[str]]) -> None:
+    visible, sentences = released
+    if visible:
+        await turn.emit({"type": "token", "content": visible})
+    for sentence in sentences:
+        turn.sentences.put_nowait(sentence)
+
+
 # Single LLM call: generates the conversational reply and, if a grammar error
-# is present, appends a GRAMMAR: correction line that ws.py strips before TTS.
-# Wrapped in a classify-and-retry loop so transient LLM failures don't kill
-# the whole utterance.
-# ---------------------------------------------------------------------------
+# is present, appends a GRAMMAR: correction line. ReplyStreamer keeps the
+# correction out of the chat bubble and out of TTS. Wrapped in a
+# classify-and-retry loop so transient LLM failures don't kill the turn.
 async def llm_response_node(state: AgentState, config: RunnableConfig) -> dict:
     start = time.perf_counter()
+    turn = get_turn(config)
     llm = _get_llm(config, temperature=0.7, streaming=True)
     messages = _build_chat_messages(state)
+    reply = ReplyStreamer()
 
     chunks: list[str] = []
     llm_used: str | None = None  # set by FallbackChatModel: which free provider answered
-    for attempt in range(LLM_MAX_ATTEMPTS):
-        try:
-            async for chunk in llm.astream(messages, config=config):
-                if chunk.content:
-                    chunks.append(chunk.content)
-                llm_used = llm_used or getattr(chunk, "response_metadata", {}).get("llm_candidate")
-            break
-        except BaseException as exc:  # noqa: BLE001 — we classify below
-            kind = _classify_llm_error(exc)
-            # Once a token has streamed, the client has shown (and maybe spoken)
-            # it; a retry would replay the reply from the start, so fail instead.
-            if kind == "hard" or chunks or attempt == LLM_MAX_ATTEMPTS - 1:
-                logger.error(
-                    "LLM failure (kind=%s, attempt=%d/%d): %s",
+    try:
+        for attempt in range(LLM_MAX_ATTEMPTS):
+            try:
+                async for chunk in llm.astream(messages, config=config):
+                    if chunk.content:
+                        chunks.append(chunk.content)
+                        await _show(turn, reply.feed(chunk.content))
+                    llm_used = llm_used or getattr(chunk, "response_metadata", {}).get("llm_candidate")
+                break
+            except BaseException as exc:  # noqa: BLE001 — we classify below
+                kind = _classify_llm_error(exc)
+                # Once a token has streamed, the client has shown (and maybe spoken)
+                # it; a retry would replay the reply from the start, so fail instead.
+                if kind == "hard" or chunks or attempt == LLM_MAX_ATTEMPTS - 1:
+                    logger.error(
+                        "LLM failure (kind=%s, attempt=%d/%d): %s",
+                        kind,
+                        attempt + 1,
+                        LLM_MAX_ATTEMPTS,
+                        exc,
+                    )
+                    raise
+                wait = LLM_BACKOFF_BASE_SEC * (2**attempt)
+                logger.warning(
+                    "LLM transient (kind=%s, attempt=%d/%d), retry in %.1fs: %s",
                     kind,
                     attempt + 1,
                     LLM_MAX_ATTEMPTS,
+                    wait,
                     exc,
                 )
-                raise
-            wait = LLM_BACKOFF_BASE_SEC * (2**attempt)
-            logger.warning(
-                "LLM transient (kind=%s, attempt=%d/%d), retry in %.1fs: %s",
-                kind,
-                attempt + 1,
-                LLM_MAX_ATTEMPTS,
-                wait,
-                exc,
-            )
-            await asyncio.sleep(wait)
+                await asyncio.sleep(wait)
+        await _show(turn, reply.finish())
+    finally:
+        turn.sentences.put_nowait(None)  # tts_node stops, even if we failed
 
     response_text, feedback_text = split_grammar_feedback("".join(chunks))
+
+    if feedback_text:
+        # Small LLMs sometimes repeat a correction from earlier in the history
+        # when the current sentence is fine; never show the same one twice in a row.
+        if feedback_text != turn.session.get("last_feedback"):
+            await turn.emit({"type": "feedback", "content": feedback_text})
+            turn.session["last_feedback"] = feedback_text
+        else:
+            logger.info("Suppressed duplicate feedback: %r", feedback_text)
 
     return {
         "response_text": response_text,
@@ -268,27 +329,49 @@ async def llm_response_node(state: AgentState, config: RunnableConfig) -> dict:
     }
 
 
-# ---------------------------------------------------------------------------
-# Node 3 – tts_node
-# No-op when skip_tts=True (ws.py handles TTS per-sentence externally).
-# ---------------------------------------------------------------------------
-async def tts_node(state: AgentState) -> dict:
-    if state.get("skip_tts"):
-        return {"audio_output": None}
+# Runs in parallel with llm_response_node: speaks each sentence as soon as the
+# LLM finishes it, in order. A failed sentence is skipped, not fatal.
+async def tts_node(state: AgentState, config: RunnableConfig) -> dict:
+    turn = get_turn(config)
+    if turn.tts is None:
+        return {}  # Studio / evals: no speech
 
-    start = time.perf_counter()
-    audio_b64: str | None = None
-    try:
-        audio_bytes = await _speaches.text_to_speech(state.get("response_text") or "")
-        import base64
+    spent = 0.0
+    while (sentence := await turn.sentences.get()) is not None:
+        try:
+            t0 = time.perf_counter()
+            audio_bytes = await turn.tts.text_to_speech(sentence)
+            spent += time.perf_counter() - t0
+            await turn.emit({"type": "audio", "content": base64.b64encode(audio_bytes).decode()})
+        except Exception:
+            logger.exception("TTS error for chunk: %r", sentence)
 
-        audio_b64 = base64.b64encode(audio_bytes).decode("utf-8")
-    except Exception:
-        pass
-    return {
-        "audio_output": audio_b64,
-        "node_timings": {
-            **state["node_timings"],
-            "tts_node": round(time.perf_counter() - start, 4),
-        },
-    }
+    return {"node_timings": {**state["node_timings"], "tts_node": round(spent, 4)}}
+
+
+_background: set[asyncio.Task] = set()  # keeps fire-and-forget tasks from being garbage-collected
+
+
+async def save_turn_node(state: AgentState, config: RunnableConfig) -> dict:
+    """Store the turn in the session history, then start long-term fact
+    extraction in the background (it must not delay `done`)."""
+    response_text = state.get("response_text")
+    if not response_text:
+        return {}
+    memory = get_turn(config).memory or _memory
+    await memory.add_turn(state["session_id"], state["current_input"], response_text)
+
+    from . import facts  # imported here: facts imports this module
+
+    task = asyncio.create_task(
+        facts.extract_and_store_facts(
+            state.get("user_id") or state["session_id"],
+            state["current_input"],
+            response_text,
+            llm_config(config),
+            memory=memory,
+        )
+    )
+    _background.add(task)
+    task.add_done_callback(_background.discard)
+    return {}

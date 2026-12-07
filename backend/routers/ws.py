@@ -5,9 +5,11 @@ Protocol (all JSON except the binary WAV frames):
 
   Client → Server
     text  {type: "init_session", session_id: str, user_id: str, settings: {...}}
+    text  {type: "voice_state",  active: bool}   — frontend VAD: is the user talking
     bytes  <raw WAV audio for one utterance>
 
-  Server → Client
+  Server → Client (all but stop_playback/done/error are sent by graph nodes
+  through TurnIO.emit — see graph/pipeline.py)
     {type: "transcript_update", text: str}   — progressive segment
     {type: "transcript",        text: str}   — final confirmed transcript
     {type: "token",             content: str}
@@ -19,21 +21,14 @@ Protocol (all JSON except the binary WAV frames):
 """
 
 import asyncio
-import base64
 import json
 import logging
-import re
-import time
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
-from langchain_core.messages import HumanMessage, SystemMessage
 
-from config import settings
-from graph.llm_router import FALLBACK_ATTEMPT_KEY
-from graph.nodes import _get_llm
 from graph.pipeline import pipeline
-from graph.reply_stream import ReplyStreamer
-from graph.state import AgentState
+from graph.runtime import TURN_KEY, TurnIO
+from graph.state import new_turn_state
 from services.redis_memory import RedisMemory
 from services.speaches import SpeachesService
 from services.whisper_stt import whisper_service
@@ -171,176 +166,6 @@ async def _send(ws: WebSocket, payload: dict) -> None:
         pass
 
 
-async def _wait_user_silent(state: dict, grace_s: float) -> None:
-    """Block until `state['user_speaking']` has been False for `grace_s`
-    consecutive seconds. Polls at 50 ms.
-
-    No overall timeout — if the user genuinely never stops, the escape hatch
-    is the barge-in path: a new utterance arriving cancels this task, and
-    the await-sleep below makes the cancellation cooperative."""
-    silent_since: float | None = None
-    while True:
-        if state.get("user_speaking"):
-            silent_since = None
-        elif silent_since is None:
-            silent_since = time.monotonic()
-        elif time.monotonic() - silent_since >= grace_s:
-            return
-        await asyncio.sleep(0.05)
-
-
-# ─── Long-term fact extraction (background task) ───────────────────────────────
-
-MIN_TURN_LEN_FOR_FACT_EXTRACTION = 15  # chars — skip ultra-short utterances
-MAX_FACTS_PER_TURN = 3  # cap per turn so a chatty extractor can't flood
-
-FACT_EXTRACTION_SYSTEM_PROMPT = (
-    "You analyze a SINGLE conversation turn between a learner and an English "
-    "speaking-practice partner. Your job is to identify STABLE long-term facts "
-    "about the learner that the partner should remember for future sessions.\n\n"
-    "ALWAYS extract personal identity details the learner states about "
-    "themselves: their name, job, location, age, hobbies, goals, family, "
-    "English level, recurring mistakes. A learner's name is ALWAYS a good fact.\n\n"
-    "Phrase EVERY fact as a complete third-person sentence about the learner, "
-    'starting with "Learner". Examples:\n'
-    '  - "Learner\'s name is Charlie"\n'
-    '  - "Learner works as a software engineer in Taipei"\n'
-    '  - "Learner is a beginner who confuses past tense forms"\n'
-    '  - "Learner is preparing for IELTS speaking"\n'
-    "Never output a bare word or a first-person sentence.\n\n"
-    "Do NOT extract:\n"
-    "  - Anything about the assistant, or about the conversation itself "
-    '(NOT: "learner\'s name was forgotten by the assistant", '
-    '"learner mentioned this earlier")\n'
-    "  - Transient or in-the-moment states "
-    '(NOT: "is hungry now", "is tired today", "is not well prepared for the conversation")\n'
-    "  - Pure greetings, fillers, or politeness with no information\n"
-    "EVERY fact you output MUST still be true a week from now. If unsure, "
-    "leave it out.\n\n"
-    'Output STRICT JSON: {"facts": ["fact 1", "fact 2"]}.\n'
-    'If the turn reveals no stable facts, output {"facts": []}.\n'
-    "Output JSON only — no commentary, no markdown fences."
-)
-
-
-FACT_DEDUP_SYSTEM_PROMPT = (
-    "You maintain a short list of stable long-term facts about a learner. "
-    "A NEW candidate fact has arrived. Decide EXACTLY ONE of:\n"
-    "  ADD          — the candidate adds information not covered by any existing fact\n"
-    "  SKIP         — the candidate is already covered (same meaning, less specific, or a near-duplicate)\n"
-    "  REPLACE:<N>  — the candidate is a MORE SPECIFIC or MORE ACCURATE version of existing fact #N (1-based)\n\n"
-    "Output EXACTLY one line containing only one of those three tokens. "
-    "No prose, no punctuation, no explanation."
-)
-
-
-def _parse_facts_json(text: str) -> list[str]:
-    """Extract the `facts` list from a JSON-ish LLM response. Tolerant of
-    surrounding noise (markdown fences, prose) — finds the outermost {...}
-    block and falls back to an empty list on any parse problem."""
-    if not text:
-        return []
-    match = re.search(r'\{[^{}]*"facts"[^{}]*\}', text, re.DOTALL)
-    if not match:
-        match = re.search(r"\{.*\}", text, re.DOTALL)
-    if not match:
-        return []
-    try:
-        data = json.loads(match.group(0))
-    except json.JSONDecodeError:
-        return []
-    facts = data.get("facts") if isinstance(data, dict) else None
-    if not isinstance(facts, list):
-        return []
-    return [f.strip() for f in facts if isinstance(f, str) and f.strip()][:MAX_FACTS_PER_TURN]
-
-
-async def _dedup_decision(existing: list[str], candidate: str, pipeline_config: dict) -> tuple[str, int | None]:
-    """Ask a small LLM whether `candidate` is new info, a duplicate, or a
-    refinement of an existing fact. Returns one of:
-        ("ADD", None) | ("SKIP", None) | ("REPLACE", zero_based_index)
-    Defaults to ADD on any error so we never silently drop facts."""
-    if not existing:
-        return ("ADD", None)
-    listing = "\n".join(f"{i + 1}. {f}" for i, f in enumerate(existing))
-    user_msg = f"Existing facts:\n{listing}\n\nCandidate: {candidate}"
-    try:
-        llm = _get_llm(
-            pipeline_config,
-            temperature=0,
-            num_predict=20,
-            streaming=False,
-        )
-        resp = await llm.ainvoke(
-            [
-                SystemMessage(content=FACT_DEDUP_SYSTEM_PROMPT),
-                HumanMessage(content=user_msg),
-            ],
-            config=pipeline_config,
-        )
-        text = (resp.content if hasattr(resp, "content") else str(resp)).strip().upper()
-    except Exception:
-        logger.exception("Fact dedup failed (non-fatal); defaulting to ADD")
-        return ("ADD", None)
-
-    if text.startswith("SKIP"):
-        return ("SKIP", None)
-    if text.startswith("REPLACE"):
-        try:
-            tail = text.split(":", 1)[1].strip().split()[0]
-            idx = int(re.sub(r"[^0-9]", "", tail) or "0")
-            if 1 <= idx <= len(existing):
-                return ("REPLACE", idx - 1)
-        except (IndexError, ValueError):
-            pass
-    return ("ADD", None)
-
-
-async def _extract_and_store_facts(
-    user_id: str,
-    user_text: str,
-    assistant_text: str,
-    pipeline_config: dict,
-) -> None:
-    """Best-effort background: call the LLM to find stable user facts, then
-    LLM-dedup each candidate against existing facts before persisting. Never
-    blocks the reply path; all exceptions are logged and swallowed."""
-    if len(user_text or "") < MIN_TURN_LEN_FOR_FACT_EXTRACTION:
-        return
-    try:
-        llm = _get_llm(
-            pipeline_config,
-            temperature=0,
-            num_predict=200,
-            streaming=False,
-        )
-        turn_text = f"USER: {user_text.strip()}\nASSISTANT: {assistant_text.strip()}"
-        resp = await llm.ainvoke(
-            [
-                SystemMessage(content=FACT_EXTRACTION_SYSTEM_PROMPT),
-                HumanMessage(content=turn_text),
-            ],
-            config=pipeline_config,
-        )
-        text = resp.content if hasattr(resp, "content") else str(resp)
-        facts = _parse_facts_json(text if isinstance(text, str) else str(text))
-
-        # One-at-a-time so a REPLACE made earlier is visible to the next candidate.
-        for fact in facts:
-            existing = await _memory.get_user_facts(user_id)
-            action, idx = await _dedup_decision(existing, fact, pipeline_config)
-            if action == "SKIP":
-                logger.info("Skipped duplicate fact for user=%s: %r", user_id, fact)
-            elif action == "REPLACE" and idx is not None:
-                if await _memory.replace_user_fact(user_id, idx, fact):
-                    logger.info("Replaced fact #%d for user=%s: %r", idx + 1, user_id, fact)
-            else:
-                if await _memory.add_user_fact(user_id, fact):
-                    logger.info("Added fact for user=%s: %r", user_id, fact)
-    except Exception:
-        logger.exception("Fact extraction failed (non-fatal)")
-
-
 async def _handle_utterance(
     ws: WebSocket,
     wav_bytes: bytes,
@@ -349,178 +174,32 @@ async def _handle_utterance(
     providers: dict,
     session_state: dict,
 ) -> None:
-    stt_service = providers["stt"]
-    tts_service = providers["tts"]
-    pipeline_config = providers["pipeline_config"]
+    """Run one voice turn through the graph. The nodes stream every protocol
+    message themselves (via TurnIO.emit); this only adds `error` and `done`.
 
-    # ── 1. Streaming transcription ────────────────────────────────────────────
-    full_text = ""
-    transcribe_start = time.perf_counter()
+    Barge-in cancels the task running this coroutine; LangGraph then cancels
+    the running nodes, and CancelledError propagates to the websocket loop."""
+    pipeline_config = providers["pipeline_config"]
+    turn = TurnIO(
+        emit=lambda msg: _send(ws, msg),
+        audio=wav_bytes,
+        stt=providers["stt"],
+        tts=providers["tts"],
+        memory=_memory,
+        session=session_state,
+    )
+    config = {
+        **pipeline_config,
+        "configurable": {**pipeline_config.get("configurable", {}), TURN_KEY: turn},
+        "run_name": "voice_turn",
+        "metadata": {**pipeline_config.get("metadata", {}), "session_id": session_id, "user_id": user_id},
+    }
+
     try:
-        async for segment in stt_service.transcribe_streaming(wav_bytes, language=settings.whisper_language):
-            full_text += segment
-            await _send(ws, {"type": "transcript_update", "text": full_text.strip()})
+        final = await pipeline.ainvoke(new_turn_state(session_id, user_id), config=config)
     except Exception as exc:
-        logger.exception("Transcription error")
+        logger.exception("Voice turn failed")
         await _send(ws, {"type": "error", "message": str(exc)})
         return
-    transcribe_elapsed = round(time.perf_counter() - transcribe_start, 4)
 
-    full_text = full_text.strip()
-    if not full_text:
-        await _send(ws, {"type": "done", "node_timings": {}})  # reset UI
-        return
-
-    # If the user is still mid-sentence when transcribe finishes, hold the
-    # finalize step. A new utterance arriving meanwhile cancels this task
-    # (barge-in) and the frontend will resend combined PCM so we transcribe
-    # the full thought instead of splitting it.
-    if session_state.get("user_speaking"):
-        logger.info(
-            "Holding transcript — user still speaking after transcribe (%ss)",
-            round(transcribe_elapsed, 2),
-        )
-        await _wait_user_silent(session_state, grace_s=0.3)
-        logger.info("Resumed (user paused)")
-
-    await _send(ws, {"type": "transcript", "text": full_text})
-
-    # ── 2. LangGraph pipeline + sentence-level TTS ────────────────────────────
-    messages = await _memory.get_relevant_messages(session_id, full_text)
-    user_facts = await _memory.get_user_facts(user_id)
-    initial_state: AgentState = {
-        "messages": messages,
-        "current_input": full_text,
-        "grammar_error": False,
-        "feedback_text": None,
-        "response_text": None,
-        "node_timings": {"transcribe_node": transcribe_elapsed},
-        "session_id": session_id,
-        "audio_output": None,
-        "skip_tts": True,  # ws.py handles TTS per-sentence externally
-        "user_facts": user_facts,
-    }
-
-    run_config = {
-        **pipeline_config,
-        "metadata": {
-            **pipeline_config.get("metadata", {}),
-            "transcribe_s": transcribe_elapsed,
-        },
-    }
-
-    accumulated: dict = {}
-    reply = ReplyStreamer()  # hides the GRAMMAR: correction, cuts sentences for TTS
-    tts_elapsed_total = 0.0
-
-    # Ordered TTS queue: a single runner processes sentences in order so audio
-    # chunks arrive at the client in the same sequence as the text.
-    tts_queue: asyncio.Queue[str | None] = asyncio.Queue()
-
-    async def _tts_runner():
-        nonlocal tts_elapsed_total
-        while True:
-            text = await tts_queue.get()
-            if text is None:
-                break
-            try:
-                t0 = time.perf_counter()
-                audio_bytes = await tts_service.text_to_speech(text)
-                tts_elapsed_total += time.perf_counter() - t0
-                b64 = base64.b64encode(audio_bytes).decode()
-                await _send(ws, {"type": "audio", "content": b64})
-            except Exception:
-                logger.exception("TTS error for chunk: %r", text)
-
-    tts_task = asyncio.create_task(_tts_runner())
-
-    try:
-        try:
-            async for event in pipeline.astream_events(initial_state, version="v2", config=run_config):
-                kind = event["event"]
-                node = event.get("metadata", {}).get("langgraph_node", "")
-
-                if (
-                    kind == "on_chat_model_stream"
-                    and node == "llm_response_node"
-                    # free chain: the inner attempt's tokens are re-emitted by the outer model
-                    and FALLBACK_ATTEMPT_KEY not in event.get("metadata", {})
-                ):
-                    content = getattr(event["data"]["chunk"], "content", None)
-                    visible, sentences = reply.feed(content or "")
-                    if visible:
-                        await _send(ws, {"type": "token", "content": visible})
-                    for sentence in sentences:
-                        await tts_queue.put(sentence)
-
-                elif kind == "on_chain_end" and node:
-                    output = event.get("data", {}).get("output", {})
-                    if isinstance(output, dict):
-                        accumulated.update(output)
-                        # Send feedback when the single LLM node finishes.
-                        # Suppress consecutive duplicates within the same
-                        # connection — small LLMs sometimes re-emit a correction
-                        # from earlier in the conversation history.
-                        if node == "llm_response_node":
-                            feedback = output.get("feedback_text")
-                            if feedback and feedback != session_state.get("last_feedback"):
-                                await _send(ws, {"type": "feedback", "content": feedback})
-                                session_state["last_feedback"] = feedback
-                            elif feedback:
-                                logger.info("Suppressed duplicate feedback: %r", feedback)
-
-        except Exception as exc:
-            logger.exception("Pipeline error")
-            await _send(ws, {"type": "error", "message": str(exc)})
-            return
-
-        # Release held-back chars and the unpunctuated last sentence
-        visible, sentences = reply.finish()
-        if visible:
-            await _send(ws, {"type": "token", "content": visible})
-        for sentence in sentences:
-            await tts_queue.put(sentence)
-
-        # Signal TTS runner to stop and wait for all audio to be sent
-        await tts_queue.put(None)
-        await tts_task
-
-        # ── 3. Post-pipeline ──────────────────────────────────────────────────
-        response_text = accumulated.get("response_text", "")
-        if response_text:
-            await _memory.add_turn(session_id, full_text, response_text)
-            # Background: ask the LLM to extract any stable long-term facts
-            # about this user from the turn. Best-effort, fire-and-forget so
-            # the reply isn't blocked. Survives across sessions via redis.
-            asyncio.create_task(_extract_and_store_facts(user_id, full_text, response_text, pipeline_config))
-
-        node_timings = accumulated.get("node_timings", {})
-        node_timings["tts_node"] = round(tts_elapsed_total, 4)
-
-        await _send(
-            ws,
-            {
-                "type": "done",
-                "node_timings": node_timings,
-            },
-        )
-
-    except asyncio.CancelledError:
-        # Barge-in path: someone outside (the websocket loop) cancelled us.
-        # Drain the TTS queue so the runner exits promptly instead of spinning
-        # on the next pending sentence, then re-raise so the outer loop knows.
-        logger.info("Utterance cancelled (barge-in)")
-        while not tts_queue.empty():
-            try:
-                tts_queue.get_nowait()
-            except asyncio.QueueEmpty:
-                break
-        await tts_queue.put(None)
-        raise
-    finally:
-        if not tts_task.done():
-            tts_task.cancel()
-            try:
-                await tts_task
-            except asyncio.CancelledError:
-                pass
+    await _send(ws, {"type": "done", "node_timings": final.get("node_timings", {})})

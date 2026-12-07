@@ -3,7 +3,13 @@ API endpoint tests — all external calls are mocked so no live services are nee
 """
 
 import json
-from unittest.mock import AsyncMock, MagicMock, PropertyMock
+from unittest.mock import AsyncMock, PropertyMock
+
+import fakeredis.aioredis as fake_aioredis
+import pytest
+
+from services.redis_memory import RedisMemory
+from tests.fakes import FakeTTS, ScriptedLLM
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -161,195 +167,90 @@ class TestSpeak:
 
 
 class TestChat:
-    def _setup(self, mocker, events: list):
-        """
-        Patch the LangGraph pipeline and Redis memory.
-        Returns the memory mock so individual tests can assert on it.
-        """
+    """/chat runs the real graph in text-in mode; only the LLM, TTS and Redis
+    are faked (same rule as test_ws_protocol.py)."""
 
-        async def fake_astream(*args, **kwargs):
-            for e in events:
-                yield e
+    CORRECTION = 'By the way, you could say: "I went to school."'
 
-        from graph.pipeline import pipeline
-        from services.redis_memory import RedisMemory
+    @pytest.fixture
+    def env(self, monkeypatch):
+        llm, tts = ScriptedLLM(), FakeTTS()
+        memory = RedisMemory()
+        memory._redis = fake_aioredis.FakeRedis(decode_responses=True)
 
-        mocker.patch.object(pipeline, "astream_events", new=fake_astream)
+        async def no_facts(*args, **kwargs):
+            pass
 
-        mock_memory = AsyncMock(spec=RedisMemory)
-        mock_memory.get_messages.return_value = []
-        mocker.patch("routers.chat._memory", mock_memory)
+        monkeypatch.setattr("graph.nodes._get_llm", llm)
+        monkeypatch.setattr("routers.chat._speaches", tts)
+        monkeypatch.setattr("routers.chat._memory", memory)
+        monkeypatch.setattr("graph.facts.extract_and_store_facts", no_facts)
+        return llm, tts, memory
 
-        return mock_memory
+    async def chat(self, client, text: str, session_id: str = "t1") -> list[dict]:
+        r = await client.post("/chat", json={"text": text, "session_id": session_id})
+        assert r.status_code == 200
+        return parse_sse(r.text)
 
-    async def test_streams_llm_tokens(self, client, mocker):
-        self._setup(
-            mocker,
-            [
-                {
-                    "event": "on_chat_model_stream",
-                    "metadata": {"langgraph_node": "llm_response_node"},
-                    "data": {"chunk": MagicMock(content="Hello ")},
-                },
-                {
-                    "event": "on_chat_model_stream",
-                    "metadata": {"langgraph_node": "llm_response_node"},
-                    "data": {"chunk": MagicMock(content="there!")},
-                },
-                {
-                    "event": "on_chain_end",
-                    "metadata": {"langgraph_node": "tts_node"},
-                    "data": {"output": {"response_text": "Hello there!", "audio_output": None, "node_timings": {}}},
-                },
-            ],
-        )
+    @staticmethod
+    def of(events: list[dict], kind: str) -> list[dict]:
+        return [e for e in events if e.get("event") == kind]
 
-        r = await client.post("/chat", json={"text": "Hi!", "session_id": "t1"})
-        events = parse_sse(r.text)
+    async def test_streams_llm_tokens(self, client, env):
+        llm, _, _ = env
+        llm.queue("Hello there! How are you?")
 
-        tokens = [e for e in events if e.get("event") == "token"]
-        assert len(tokens) == 2
-        assert tokens[0]["data"]["content"] == "Hello "
-        assert tokens[1]["data"]["content"] == "there!"
+        events = await self.chat(client, "Hi!")
 
-    async def test_feedback_event_emitted_on_grammar_error(self, client, mocker):
-        self._setup(
-            mocker,
-            [
-                {
-                    "event": "on_chain_end",
-                    "metadata": {"langgraph_node": "llm_response_node"},
-                    "data": {"output": {"response_text": "That's fine!"}},
-                },
-                {
-                    "event": "on_chain_end",
-                    "metadata": {"langgraph_node": "feedback_node"},
-                    "data": {"output": {"feedback_text": 'By the way, you could say: "I went to school."'}},
-                },
-                {
-                    "event": "on_chain_end",
-                    "metadata": {"langgraph_node": "tts_node"},
-                    "data": {"output": {"audio_output": None, "node_timings": {}}},
-                },
-            ],
-        )
+        assert "".join(e["data"]["content"] for e in self.of(events, "token")) == "Hello there! How are you?"
+        assert events[-1]["event"] == "done"
 
-        r = await client.post("/chat", json={"text": "I goes to school.", "session_id": "t2"})
-        events = parse_sse(r.text)
+    async def test_feedback_event_emitted_on_grammar_error(self, client, env):
+        llm, _, _ = env
+        llm.queue(f"That's fine!\nGRAMMAR: {self.CORRECTION}")
 
-        feedback = [e for e in events if e.get("event") == "feedback"]
-        assert len(feedback) == 1
-        assert "you could say" in feedback[0]["data"]["content"].lower()
+        events = await self.chat(client, "I goes to school.")
 
-    async def test_no_feedback_event_for_correct_sentence(self, client, mocker):
-        self._setup(
-            mocker,
-            [
-                {
-                    "event": "on_chain_end",
-                    "metadata": {"langgraph_node": "tts_node"},
-                    "data": {"output": {"response_text": "Good job!", "audio_output": None, "node_timings": {}}},
-                },
-            ],
-        )
+        assert [e["data"]["content"] for e in self.of(events, "feedback")] == [self.CORRECTION]
+        assert "GRAMMAR" not in "".join(e["data"]["content"] for e in self.of(events, "token"))
 
-        r = await client.post("/chat", json={"text": "I went to school.", "session_id": "t3"})
-        events = parse_sse(r.text)
+    async def test_no_feedback_event_for_correct_sentence(self, client, env):
+        llm, _, _ = env
+        llm.queue("Good job!")
 
-        assert not any(e.get("event") == "feedback" for e in events)
+        events = await self.chat(client, "I went to school.")
 
-    async def test_done_event_contains_node_timings(self, client, mocker):
-        self._setup(
-            mocker,
-            [
-                {
-                    "event": "on_chain_end",
-                    "metadata": {"langgraph_node": "tts_node"},
-                    "data": {
-                        "output": {
-                            "response_text": "Hello!",
-                            "audio_output": None,
-                            "node_timings": {"llm_response_node": 1.2, "tts_node": 0.4},
-                        }
-                    },
-                },
-            ],
-        )
+        assert self.of(events, "feedback") == []
 
-        r = await client.post("/chat", json={"text": "Hi", "session_id": "t4"})
-        events = parse_sse(r.text)
+    async def test_one_audio_event_per_sentence(self, client, env):
+        llm, tts, _ = env
+        llm.queue("Hi! Nice to meet you.")
 
-        done = [e for e in events if e.get("event") == "done"]
+        events = await self.chat(client, "Hello")
+
+        assert tts.spoken == ["Hi!", "Nice to meet you."]
+        assert len(self.of(events, "audio")) == 2
+
+    async def test_done_event_contains_node_timings(self, client, env):
+        llm, _, _ = env
+        llm.queue("Hello!")
+
+        done = self.of(await self.chat(client, "Hi"), "done")
+
         assert len(done) == 1
-        assert "node_timings" in done[0]["data"]
+        assert {"llm_response_node", "tts_node"} <= set(done[0]["data"]["node_timings"])
 
-    async def test_turn_saved_to_redis_memory(self, client, mocker):
-        mock_memory = self._setup(
-            mocker,
-            [
-                {
-                    "event": "on_chain_end",
-                    "metadata": {"langgraph_node": "tts_node"},
-                    "data": {"output": {"response_text": "Great!", "audio_output": None, "node_timings": {}}},
-                },
-            ],
-        )
+    async def test_turn_saved_to_redis_memory(self, client, env):
+        llm, _, memory = env
+        llm.queue("Great!")
 
-        await client.post("/chat", json={"text": "Practice sentence.", "session_id": "t5"})
+        await self.chat(client, "Practice sentence.", session_id="t5")
 
-        mock_memory.add_turn.assert_called_once_with("t5", "Practice sentence.", "Great!")
+        assert [m["content"] for m in await memory.get_messages("t5")] == ["Practice sentence.", "Great!"]
 
-    async def test_grammar_check_tokens_not_streamed(self, client, mocker):
-        """Tokens from nodes other than llm_response_node must not leak to the client."""
-        self._setup(
-            mocker,
-            [
-                # From grammar_check_node — should be suppressed
-                {
-                    "event": "on_chat_model_stream",
-                    "metadata": {"langgraph_node": "grammar_check_node"},
-                    "data": {"chunk": MagicMock(content="YES")},
-                },
-                # From llm_response_node — should be streamed
-                {
-                    "event": "on_chat_model_stream",
-                    "metadata": {"langgraph_node": "llm_response_node"},
-                    "data": {"chunk": MagicMock(content="Sure!")},
-                },
-                {
-                    "event": "on_chain_end",
-                    "metadata": {"langgraph_node": "tts_node"},
-                    "data": {"output": {"response_text": "Sure!", "audio_output": None, "node_timings": {}}},
-                },
-            ],
-        )
+    async def test_llm_failure_ends_with_an_error_event(self, client, env):
+        # No reply queued → the fake LLM raises.
+        events = await self.chat(client, "Hello")
 
-        r = await client.post("/chat", json={"text": "Is this correct?", "session_id": "t6"})
-        events = parse_sse(r.text)
-
-        tokens = [e for e in events if e.get("event") == "token"]
-        assert len(tokens) == 1
-        assert tokens[0]["data"]["content"] == "Sure!"
-
-    async def test_audio_event_emitted_when_tts_succeeds(self, client, mocker):
-        import base64
-
-        fake_audio = base64.b64encode(b"fake-wav").decode()
-
-        self._setup(
-            mocker,
-            [
-                {
-                    "event": "on_chain_end",
-                    "metadata": {"langgraph_node": "tts_node"},
-                    "data": {"output": {"response_text": "Hi!", "audio_output": fake_audio, "node_timings": {}}},
-                },
-            ],
-        )
-
-        r = await client.post("/chat", json={"text": "Hello", "session_id": "t7"})
-        events = parse_sse(r.text)
-
-        audio_events = [e for e in events if e.get("event") == "audio"]
-        assert len(audio_events) == 1
-        assert audio_events[0]["data"]["content"] == fake_audio
+        assert events[-1]["event"] == "error"
+        assert self.of(events, "done") == []

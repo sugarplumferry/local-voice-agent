@@ -14,6 +14,7 @@ import base64
 
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
+from langgraph.graph import END
 
 import graph.nodes as nodes
 from graph.nodes import (
@@ -21,11 +22,15 @@ from graph.nodes import (
     _build_chat_messages,
     _classify_llm_error,
     _get_llm,
+    after_transcribe,
     llm_response_node,
+    load_context_node,
+    save_turn_node,
     transcribe_node,
     tts_node,
 )
-from tests.fakes import FlakyStreamLLM
+from graph.runtime import TURN_KEY, TurnIO
+from tests.fakes import FakeSTT, FakeTTS, FlakyStreamLLM
 
 
 @pytest.fixture(autouse=True)
@@ -89,8 +94,8 @@ class TestGrammarMarkerSplit:
         assert out["node_timings"]["llm_response_node"] >= 0
 
     def test_marker_constant_starts_with_newline(self):
-        # ws.py holds back len(GRAMMAR_MARKER)-1 chars while streaming; both
-        # sides rely on this exact value.
+        # ReplyStreamer holds back len(GRAMMAR_MARKER)-1 chars while streaming
+        # and SYSTEM_PROMPT asks for this exact line format.
         assert GRAMMAR_MARKER == "\nGRAMMAR:"
 
 
@@ -237,47 +242,158 @@ class TestGetLLM:
         assert llm.max_tokens == 50
 
 
-# ─── transcribe_node / tts_node ───────────────────────────────────────────────
+# ─── Nodes that talk to the client through TurnIO ─────────────────────────────
+
+
+def turn_with(**kw) -> tuple[TurnIO, list[dict], dict]:
+    """A TurnIO that records emitted messages, and a config that carries it."""
+    sent: list[dict] = []
+
+    async def emit(msg: dict) -> None:
+        sent.append(msg)
+
+    turn = TurnIO(emit=emit, **kw)
+    return turn, sent, {"configurable": {TURN_KEY: turn}}
+
+
+def drain(q: asyncio.Queue) -> list:
+    out = []
+    while not q.empty():
+        out.append(q.get_nowait())
+    return out
 
 
 class TestTranscribeNode:
-    async def test_records_timing_only(self, base_state):
-        out = await transcribe_node(base_state)
+    async def test_text_in_mode_skips_stt(self, base_state):
+        # Studio and /chat give the text directly; there is no audio.
+        out = await transcribe_node(base_state, {})
 
-        assert list(out) == ["node_timings"]
-        assert out["node_timings"]["transcribe_node"] >= 0
+        assert out == {"current_input": "I goes to school yesterday."}
 
-    async def test_keeps_timing_measured_outside_the_graph(self, base_state):
-        # ws.py runs STT itself and passes the real duration in.
-        base_state["node_timings"] = {"transcribe_node": 0.8}
+    async def test_streams_segments_then_the_final_transcript(self, base_state):
+        base_state["current_input"] = ""
+        _, sent, config = turn_with(audio=b"I went|to school.", stt=FakeSTT())
 
-        assert await transcribe_node(base_state) == {}
+        out = await transcribe_node(base_state, config)
+
+        assert sent == [
+            {"type": "transcript_update", "text": "I went"},
+            {"type": "transcript_update", "text": "I went to school."},
+            {"type": "transcript", "text": "I went to school."},
+        ]
+        assert out["current_input"] == "I went to school."
+        assert "transcribe_node" in out["node_timings"]
+
+    async def test_silence_ends_the_turn(self, base_state):
+        base_state["current_input"] = ""
+        _, sent, config = turn_with(audio=b"<silence>", stt=FakeSTT())
+
+        out = await transcribe_node(base_state, config)
+
+        assert sent == []
+        assert after_transcribe({**base_state, **out}) == END
+
+
+class TestLoadContextNode:
+    async def test_loads_history_for_the_session_and_facts_for_the_user(self, base_state, memory):
+        await memory.add_turn("pytest-session", "My name is Charlie.", "Hi Charlie!")
+        await memory.add_user_fact("pytest-user", "Learner's name is Charlie")
+        _, _, config = turn_with(memory=memory)
+
+        out = await load_context_node(base_state, config)
+
+        assert [m["content"] for m in out["messages"]] == ["My name is Charlie.", "Hi Charlie!"]
+        assert out["user_facts"] == ["Learner's name is Charlie"]
+
+
+class TestLLMNodeStreaming:
+    async def test_reply_is_emitted_and_sentences_are_queued_for_tts(self, monkeypatch, base_state):
+        use_llm(monkeypatch, FlakyStreamLLM(['Nice! What did you study?\nGRAMMAR: Say "I went".']))
+        turn, sent, config = turn_with()
+
+        await llm_response_node(base_state, config)
+
+        assert "".join(m["content"] for m in sent if m["type"] == "token") == "Nice! What did you study?"
+        assert [m for m in sent if m["type"] == "feedback"] == [{"type": "feedback", "content": 'Say "I went".'}]
+        assert drain(turn.sentences) == ["Nice!", "What did you study?", None]
+
+    async def test_tts_is_released_when_the_llm_fails(self, monkeypatch, base_state):
+        # tts_node runs in parallel and waits on the queue; it must not hang.
+        use_llm(monkeypatch, FlakyStreamLLM([HTTPError(401)]))
+        turn, _, config = turn_with()
+
+        with pytest.raises(HTTPError):
+            await llm_response_node(base_state, config)
+
+        assert drain(turn.sentences) == [None]
+
+    async def test_a_correction_repeated_in_the_next_turn_is_not_sent_again(self, monkeypatch, base_state):
+        raw = 'Okay.\nGRAMMAR: Say "I went".'
+        turn, sent, config = turn_with()
+
+        for _ in range(2):
+            use_llm(monkeypatch, FlakyStreamLLM([raw]))
+            await llm_response_node(base_state, config)
+
+        assert len([m for m in sent if m["type"] == "feedback"]) == 1
 
 
 class TestTTSNode:
-    async def test_skip_tts_is_a_noop(self, mocker, base_state):
-        tts = mocker.patch.object(nodes._speaches, "text_to_speech")
-        base_state.update(skip_tts=True, response_text="Hello")
+    async def test_without_a_tts_service_is_a_noop(self, base_state):
+        assert await tts_node(base_state, {}) == {}
 
-        out = await tts_node(base_state)
+    async def test_speaks_queued_sentences_in_order_until_the_end_marker(self, base_state):
+        tts = FakeTTS()
+        turn, sent, config = turn_with(tts=tts)
+        for item in ["One.", "Two.", None]:
+            turn.sentences.put_nowait(item)
 
-        assert out == {"audio_output": None}
-        tts.assert_not_called()
+        out = await tts_node(base_state, config)
 
-    async def test_produces_base64_audio(self, mocker, base_state):
-        mocker.patch.object(nodes._speaches, "text_to_speech", return_value=b"fake-wav")
-        base_state["response_text"] = "Hello there!"
-
-        out = await tts_node(base_state)
-
-        assert base64.b64decode(out["audio_output"]) == b"fake-wav"
+        assert tts.spoken == ["One.", "Two."]
+        assert [base64.b64decode(m["content"]) for m in sent] == [b"wav:One.", b"wav:Two."]
         assert "tts_node" in out["node_timings"]
 
-    async def test_tts_failure_degrades_to_no_audio(self, mocker, base_state):
-        mocker.patch.object(nodes._speaches, "text_to_speech", side_effect=RuntimeError("TTS down"))
-        base_state["response_text"] = "Hello!"
+    async def test_a_failed_sentence_is_skipped(self, base_state):
+        tts = FakeTTS()
+        turn, sent, config = turn_with(tts=tts)
+        for item in ["Broken <tts-fail>.", "Fine.", None]:
+            turn.sentences.put_nowait(item)
 
-        out = await tts_node(base_state)
+        await tts_node(base_state, config)
 
-        assert out["audio_output"] is None
-        assert "tts_node" in out["node_timings"]
+        assert tts.spoken == ["Fine."]
+        assert len(sent) == 1
+
+
+class TestSaveTurnNode:
+    @pytest.fixture
+    def extract_calls(self, monkeypatch) -> list:
+        calls: list = []
+
+        async def fake_extract(*args, **kwargs):
+            calls.append(args)
+
+        monkeypatch.setattr("graph.facts.extract_and_store_facts", fake_extract)
+        return calls
+
+    async def test_saves_the_turn_and_starts_fact_extraction(self, base_state, memory, extract_calls):
+        base_state["response_text"] = "Nice!"
+        _, _, config = turn_with(memory=memory)
+
+        await save_turn_node(base_state, config)
+        await asyncio.sleep(0)  # let the background task start
+
+        assert [m["content"] for m in await memory.get_messages("pytest-session")] == [
+            "I goes to school yesterday.",
+            "Nice!",
+        ]
+        assert extract_calls[0][:3] == ("pytest-user", "I goes to school yesterday.", "Nice!")
+
+    async def test_nothing_is_saved_without_a_reply(self, base_state, memory, extract_calls):
+        _, _, config = turn_with(memory=memory)
+
+        await save_turn_node(base_state, config)
+
+        assert await memory.get_messages("pytest-session") == []
+        assert extract_calls == []

@@ -16,6 +16,7 @@ import fakeredis.aioredis as fake_aioredis
 import pytest
 from httpx import ASGITransport, AsyncClient
 
+from graph.state import new_turn_state
 from main import app
 from services.redis_memory import RedisMemory
 
@@ -37,15 +38,4 @@ def memory() -> RedisMemory:
 @pytest.fixture
 def base_state() -> dict:
     """AgentState with a sentence that has a grammar error."""
-    return {
-        "messages": [],
-        "current_input": "I goes to school yesterday.",
-        "grammar_error": False,
-        "feedback_text": None,
-        "response_text": None,
-        "node_timings": {},
-        "session_id": "pytest-session",
-        "audio_output": None,
-        "skip_tts": False,
-        "user_facts": [],
-    }
+    return new_turn_state("pytest-session", "pytest-user", current_input="I goes to school yesterday.")
