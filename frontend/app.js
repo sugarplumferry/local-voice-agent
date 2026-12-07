@@ -663,6 +663,7 @@ const cfgGroqModel   = document.getElementById("cfg-groq-model");
 const ttsVoiceRow    = document.getElementById("tts-voice-row");
 const llmModelRow    = document.getElementById("llm-model-row");
 const groqModelRow   = document.getElementById("groq-model-row");
+const freeLlmRow     = document.getElementById("free-llm-row");
 
 function _openModal() {
     // Populate fields from currentSettings
@@ -687,6 +688,7 @@ function _updateSubSettings() {
     ttsVoiceRow.classList.toggle("hidden", !ttsOpenAI);
     llmModelRow.classList.toggle("hidden",  llmChoice !== "openai");
     groqModelRow.classList.toggle("hidden", llmChoice !== "groq");
+    freeLlmRow.classList.toggle("hidden",   llmChoice !== "free");
 }
 
 function _saveSettings() {

@@ -128,6 +128,13 @@
                         <input type="radio" name="llm" value="groq" />
                         <span>Groq</span>
                     </label>
+                    <label class="radio-label">
+                        <input type="radio" name="llm" value="free" />
+                        <span>Free <small>(auto)</small></span>
+                    </label>
+                </div>
+                <div class="sub-setting hidden" id="free-llm-row">
+                    <small>Rotates free tiers (Gemini → Groq by default) using keys in the server's .env; skips any that hit a rate limit.</small>
                 </div>
                 <div class="sub-setting" id="llm-model-row">
                     <label for="cfg-llm-model">Model</label>

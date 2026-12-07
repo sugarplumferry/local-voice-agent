@@ -7,6 +7,9 @@ os.environ.setdefault("REDIS_URL", "redis://localhost:6379")
 # Never send test traffic to LangSmith, even if the developer's shell has tracing on.
 os.environ["LANGCHAIN_TRACING_V2"] = "false"
 os.environ["LANGSMITH_TRACING"] = "false"
+# Tests must never call a real provider, even when .env holds real keys.
+for _provider in ("GROQ", "GEMINI", "MISTRAL", "CEREBRAS", "OPENAI"):
+    os.environ[f"{_provider}_API_KEY"] = ""
 os.environ.setdefault("LANGCHAIN_API_KEY", "dummy-key-for-tests")
 
 import fakeredis.aioredis as fake_aioredis

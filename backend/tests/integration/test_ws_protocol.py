@@ -268,3 +268,31 @@ class TestBargeIn:
         assert [m["text"] for m in of_type(msgs, "transcript")] == ["second thought"]
         assert len(of_type(msgs, "done")) == 1
         assert len(env.llm.calls) == 1  # the cancelled turn never reached the LLM
+
+
+class TestFreeFallbackChain:
+    """The "Free (auto)" provider through the real /ws handler: the first
+    provider is rate-limited, the second answers."""
+
+    @pytest.fixture
+    def chain_llm(self, monkeypatch, env):
+        from graph.llm_router import FallbackChatModel
+        from tests.fakes import failing, rate_limited
+
+        def build(config, **kw):
+            return FallbackChatModel(
+                candidates=[("down", failing(rate_limited())), ("up", env.llm(config, **kw))], cooldowns={}
+            )
+
+        monkeypatch.setattr("graph.nodes._get_llm", build)
+
+    def test_reply_streams_once_from_the_fallback(self, socket, env, chain_llm):
+        # The inner model's own stream events must not be forwarded as well,
+        # or every token would reach the browser twice.
+        reply = "That sounds fun. What did you learn?"
+        env.llm.queue(reply)
+
+        msgs = speak(socket, "I went to school.")
+
+        assert streamed_text(msgs) == reply
+        assert env.tts.spoken == ["That sounds fun.", "What did you learn?"]

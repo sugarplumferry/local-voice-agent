@@ -67,44 +67,104 @@ def split_grammar_feedback(full: str) -> tuple[str, str | None]:
     return full.strip(), None
 
 
-def _get_llm(config: RunnableConfig, *, temperature: float, num_predict: int | None = None, streaming: bool = False):
-    cfg = config.get("configurable", {})
-    provider = cfg.get("llm_provider", "local")
+# OpenAI-compatible endpoints of the free-tier providers.
+OPENAI_COMPATIBLE_BASE_URLS = {
+    "cerebras": "https://api.cerebras.ai/v1",
+    "gemini": "https://generativelanguage.googleapis.com/v1beta/openai/",
+    "mistral": "https://api.mistral.ai/v1",
+}
 
-    if provider == "openai":
-        from langchain_openai import ChatOpenAI
 
-        kw: dict = {
-            "model": cfg.get("llm_model", "gpt-4o-mini"),
-            "api_key": cfg.get("openai_api_key"),
-            "temperature": temperature,
-            "streaming": streaming,
-        }
-        if num_predict:
-            kw["max_tokens"] = num_predict
-        return ChatOpenAI(**kw)
+def _is_reasoning_model(model: str) -> bool:
+    return "gpt-oss" in model
+
+
+def _build_cloud_llm(
+    provider: str,
+    model: str,
+    api_key: str | None,
+    *,
+    temperature: float,
+    num_predict: int | None,
+    streaming: bool,
+):
+    kw: dict = {"model": model, "api_key": api_key, "temperature": temperature, "streaming": streaming}
+    reasoning = _is_reasoning_model(model)
+    if reasoning:
+        # Reasoning model: keep thinking short; voice latency matters more.
+        kw["reasoning_effort"] = "low"
+    if num_predict:
+        # max_tokens also counts reasoning tokens; without headroom a tight cap
+        # (e.g. 20 for fact dedup) is spent on thinking and the answer is empty.
+        kw["max_tokens"] = num_predict + (512 if reasoning else 0)
 
     if provider == "groq":
         from langchain_groq import ChatGroq
 
-        kw = {
-            "model": cfg.get("llm_model", "openai/gpt-oss-20b"),
-            "api_key": cfg.get("groq_api_key"),
-            "temperature": temperature,
-            "streaming": streaming,
-        }
-        reasoning = kw["model"].startswith("openai/gpt-oss")
-        if reasoning:
-            # Reasoning model — keep thinking short; voice latency matters more.
-            kw["reasoning_effort"] = "low"
-        if num_predict:
-            # max_tokens also counts reasoning tokens on Groq; without headroom
-            # a tight cap (e.g. 20 for fact dedup) is spent on thinking and the
-            # visible answer comes back empty.
-            kw["max_tokens"] = num_predict + (512 if reasoning else 0)
         return ChatGroq(**kw)
 
-    # Local Ollama (default)
+    from langchain_openai import ChatOpenAI
+
+    if provider in OPENAI_COMPATIBLE_BASE_URLS:
+        kw["base_url"] = OPENAI_COMPATIBLE_BASE_URLS[provider]
+        kw["max_retries"] = 0  # the fallback chain decides what to do on 429
+    if provider == "gemini" and model.startswith("gemini-2.5-flash"):
+        kw["reasoning_effort"] = "none"  # 2.5 Flash thinks by default; the extra delay hurts voice
+    return ChatOpenAI(**kw)
+
+
+def _split_keys(raw: str) -> list[str]:
+    return [k.strip() for k in raw.split(",") if k.strip()]
+
+
+def free_chain_candidates(*, temperature: float, num_predict: int | None, streaming: bool) -> list:
+    """(name, model) pairs for settings.llm_free_chain, one per configured key.
+
+    Entries are "provider" (model from settings.<provider>_model) or
+    "provider:model". Free-tier limits are counted per model, so listing a
+    second model of the same provider adds its own quota."""
+    out = []
+    for entry in _split_keys(settings.llm_free_chain):
+        provider, _, model = entry.partition(":")
+        if provider == "local":
+            out.append(
+                ("local", _build_local_llm(temperature=temperature, num_predict=num_predict, streaming=streaming))
+            )
+            continue
+        keys = _split_keys(getattr(settings, f"{provider}_api_key", "") or "")
+        model = model or getattr(settings, f"{provider}_model", "")
+        for i, key in enumerate(keys, 1):
+            name = f"{provider}:{model}" + (f"#{i}" if len(keys) > 1 else "")
+            llm = _build_cloud_llm(
+                provider, model, key, temperature=temperature, num_predict=num_predict, streaming=streaming
+            )
+            out.append((name, llm))
+    return out
+
+
+def _get_llm(config: RunnableConfig, *, temperature: float, num_predict: int | None = None, streaming: bool = False):
+    cfg = config.get("configurable", {})
+    provider = cfg.get("llm_provider", "local")
+
+    if provider == "free":
+        from .llm_router import FallbackChatModel
+
+        candidates = free_chain_candidates(temperature=temperature, num_predict=num_predict, streaming=streaming)
+        if not candidates:
+            raise RuntimeError("llm_provider=free but no free-tier API key is set (GROQ/CEREBRAS/GEMINI_API_KEY)")
+        return FallbackChatModel(candidates=candidates)
+
+    if provider in ("openai", "groq", *OPENAI_COMPATIBLE_BASE_URLS):
+        model = cfg.get("llm_model") or getattr(settings, f"{provider}_model", "gpt-4o-mini")
+        api_key = cfg.get(f"{provider}_api_key") or getattr(settings, f"{provider}_api_key", None)
+        return _build_cloud_llm(
+            provider, model, api_key, temperature=temperature, num_predict=num_predict, streaming=streaming
+        )
+
+    return _build_local_llm(temperature=temperature, num_predict=num_predict, streaming=streaming)
+
+
+def _build_local_llm(*, temperature: float, num_predict: int | None, streaming: bool):
     kw = {
         "model": settings.ollama_model,
         "base_url": settings.ollama_base_url,
@@ -165,6 +225,7 @@ async def llm_response_node(state: AgentState, config: RunnableConfig) -> dict:
     messages = _build_chat_messages(state)
 
     chunks: list[str] = []
+    llm_used: str | None = None  # set by FallbackChatModel: which free provider answered
     last_err: BaseException | None = None
     for attempt in range(LLM_MAX_ATTEMPTS):
         chunks = []  # restart accumulator on each attempt
@@ -172,6 +233,7 @@ async def llm_response_node(state: AgentState, config: RunnableConfig) -> dict:
             async for chunk in llm.astream(messages, config=config):
                 if chunk.content:
                     chunks.append(chunk.content)
+                llm_used = llm_used or getattr(chunk, "response_metadata", {}).get("llm_candidate")
             last_err = None
             break
         except BaseException as exc:  # noqa: BLE001 — we classify below
@@ -206,6 +268,7 @@ async def llm_response_node(state: AgentState, config: RunnableConfig) -> dict:
         "response_text": response_text,
         "feedback_text": feedback_text,
         "grammar_error": feedback_text is not None,
+        "llm_used": llm_used,
         "node_timings": {
             **state["node_timings"],
             "llm_response_node": round(time.perf_counter() - start, 4),

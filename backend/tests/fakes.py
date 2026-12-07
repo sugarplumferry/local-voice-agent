@@ -116,3 +116,45 @@ class FlakyStreamLLM:
         half = len(outcome) // 2
         for part in (outcome[:half], outcome[half:]):
             yield self._Chunk(part)
+
+
+class FakeAPIError(Exception):
+    """Looks like an SDK HTTP error (openai/groq expose `status_code`)."""
+
+    def __init__(self, status_code: int, message: str = "") -> None:
+        super().__init__(f"Error code: {status_code} - {message}")
+        self.status_code = status_code
+
+
+def rate_limited(retry_in: str = "2s") -> FakeAPIError:
+    return FakeAPIError(429, f"Rate limit reached ... Please try again in {retry_in}.")
+
+
+class FailingChatModel(GenericFakeChatModel):
+    """Chat model that raises `error` before the first token, or after
+    `after_tokens` tokens if given (a mid-stream failure)."""
+
+    error: BaseException
+    after_tokens: int | None = None
+    calls: int = 0
+
+    def _stream(self, messages, stop=None, run_manager=None, **kwargs):
+        object.__setattr__(self, "calls", self.calls + 1)
+        if self.after_tokens is None:
+            raise self.error
+        for i, chunk in enumerate(super()._stream(messages, stop=stop, run_manager=run_manager, **kwargs)):
+            if i == self.after_tokens:
+                raise self.error
+            yield chunk
+
+    def _generate(self, messages, stop=None, run_manager=None, **kwargs):
+        if self.after_tokens is not None:  # GenericFakeChatModel._stream builds its reply via _generate
+            return super()._generate(messages, stop=stop, run_manager=run_manager, **kwargs)
+        object.__setattr__(self, "calls", self.calls + 1)
+        raise self.error
+
+
+def failing(
+    error: BaseException, *, after_tokens: int | None = None, text: str = "partial reply here"
+) -> FailingChatModel:
+    return FailingChatModel(messages=iter([AIMessage(content=text)]), error=error, after_tokens=after_tokens)

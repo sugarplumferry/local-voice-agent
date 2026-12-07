@@ -42,8 +42,10 @@ Three layers, all under `backend/`:
 .\dev.ps1 test                                                      # everything CI runs
 cd backend; python -m pytest tests/unit/test_llm_node.py -k marker   # one area (local venv with requirements-test.txt)
 docker compose run --rm --no-deps backend python -m evals.run_eval   # eval on local Ollama (needs `docker compose up -d ollama`)
-docker compose run --rm --no-deps -e GROQ_API_KEY backend python -m evals.run_eval --provider groq --model openai/gpt-oss-20b
+docker compose run --rm --no-deps backend python -m evals.run_eval --provider groq       # or gemini / mistral / cerebras / free; keys from .env
 ```
+
+Cloud eval runs are throttled (`--rpm`, default 20) and wait out 429s instead of scoring them as failures. A rate limit says nothing about quality. `--provider free` evaluates the production chain; the report's `answered_by` shows which provider produced each answer.
 
 - `conftest.py` sets env vars **before** importing `main` (`config.settings` is built at import) and forces LangSmith tracing off.
 - Fakes sit only at the system boundary (`FakeSTT`, `FakeTTS`, `ScriptedLLM` built on LangChain's `GenericFakeChatModel`, fakeredis). Don't mock our own functions; test what the client sees (WS messages in/out) so tests survive refactors such as moving ws.py logic into the graph.
@@ -78,7 +80,11 @@ The client sends `init_session {session_id, user_id, settings}`. `_build_provide
 - **TTS:** `SpeachesService` or `OpenAITTSService`.
 - **LLM config:** the choice is passed through LangGraph `configurable` (`llm_provider`, keys, `llm_model`). `nodes._get_llm` reads it and builds ChatOllama, ChatOpenAI or ChatGroq.
 
-API keys come from the browser's localStorage and are never stored on the server. Any new STT/TTS service must implement `transcribe_streaming(bytes, language=)` or `text_to_speech(text) -> bytes`.
+API keys come from the browser's localStorage and are never stored on the server, **except** the free-tier chain (`llm_provider="free"`, "Free (auto)" in the UI), whose keys live in `.env` (`GROQ_API_KEY`, `GEMINI_API_KEY`, `MISTRAL_API_KEY`, `CEREBRAS_API_KEY`, comma-separated for several keys; order in `LLM_FREE_CHAIN`). Any new STT/TTS service must implement `transcribe_streaming(bytes, language=)` or `text_to_speech(text) -> bytes`.
+
+### Free-tier fallback chain (`graph/llm_router.py`)
+
+`FallbackChatModel` is a normal LangChain chat model wrapping one candidate per key. `LLM_FREE_CHAIN` entries are `provider` or `provider:model`; free-tier limits are per model, so a second model of the same provider is a separate quota. Several keys from one account share the account's limits, so they don't add quota. Before the first token, any failure moves to the next candidate; a 429 also puts that candidate on cooldown for the time the provider asked for ("try again in 2s", `retry-after`, Gemini `retryDelay`; default 30s), 401/402/403/404 for 10 min (bad key, no plan, model retired). After the first token, errors are raised (never splice two providers' replies). Cooldowns live in the module-level `COOLDOWNS`, shared across instances, because `_get_llm` builds a new chain per call. Each attempt is a child run with metadata `llm_candidate`, so LangSmith shows which provider failed and which answered. ws.py drops stream events carrying that key, otherwise every token would reach the browser twice (the outer model re-emits them). Cerebras, Gemini and Mistral go through `ChatOpenAI` with their OpenAI-compatible `base_url`.
 
 ### Barge-in
 

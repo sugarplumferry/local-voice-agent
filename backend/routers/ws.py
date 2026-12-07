@@ -29,6 +29,7 @@ from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 from langchain_core.messages import HumanMessage, SystemMessage
 
 from config import settings
+from graph.llm_router import FALLBACK_ATTEMPT_KEY
 from graph.nodes import GRAMMAR_MARKER, _get_llm
 from graph.pipeline import pipeline
 from graph.state import AgentState
@@ -93,6 +94,9 @@ def _build_providers(user_settings: dict) -> dict:
             "openai_api_key": api_key,
             "llm_model": user_settings.get("llm_model", "gpt-4o-mini"),
         }
+    elif llm_choice == "free":
+        # Server-side chain of free-tier providers; keys come from .env, not the browser.
+        pipeline_config["configurable"] = {"llm_provider": "free"}
     elif llm_choice == "groq" and groq_key:
         pipeline_config["configurable"] = {
             "llm_provider": "groq",
@@ -459,7 +463,12 @@ async def _handle_utterance(
                 kind = event["event"]
                 node = event.get("metadata", {}).get("langgraph_node", "")
 
-                if kind == "on_chat_model_stream" and node == "llm_response_node":
+                if (
+                    kind == "on_chat_model_stream"
+                    and node == "llm_response_node"
+                    # free chain: the inner attempt's tokens are re-emitted by the outer model
+                    and FALLBACK_ATTEMPT_KEY not in event.get("metadata", {})
+                ):
                     content = getattr(event["data"]["chunk"], "content", None)
                     if content and not reply_done:
                         response_acc += content

@@ -20,6 +20,20 @@ class Settings(BaseSettings):
 
     redis_url: str = "redis://redis:6379"
 
+    # Free-tier cloud LLMs, used when the browser picks "Free (auto)".
+    # Chain entries: "provider" or "provider:model" (limits are per model, so a
+    # second model of the same provider adds quota). Each *_API_KEY may hold
+    # several comma-separated keys. Providers without a key are skipped.
+    llm_free_chain: str = "gemini,groq,groq:qwen/qwen3.8-27b"  # order = eval quality, best first
+    groq_api_key: str = ""
+    groq_model: str = "openai/gpt-oss-20b"
+    cerebras_api_key: str = ""
+    cerebras_model: str = "gpt-oss-120b"
+    gemini_api_key: str = ""
+    gemini_model: str = "gemini-3.5-flash-lite"  # 2.5 is closed to new users
+    mistral_api_key: str = ""
+    mistral_model: str = "mistral-small-latest"
+
     langchain_api_key: str = ""
     langchain_project: str = "local-voice-agent"
     langchain_tracing_v2: str = "true"

@@ -30,3 +30,5 @@ class AgentState(TypedDict):
     # WebSocket handler. Must be declared here or LangGraph drops it from state
     # before it reaches llm_response_node.
     user_facts: list[str]
+    # Which free-tier candidate answered (FallbackChatModel only, else None).
+    llm_used: str | None
