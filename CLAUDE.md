@@ -51,6 +51,7 @@ Cloud eval runs are throttled (`--rpm`, default 20) and wait out 429s instead of
 - Fakes sit only at the system boundary (`FakeSTT`, `FakeTTS`, `ScriptedLLM` built on LangChain's `GenericFakeChatModel`, fakeredis). Don't mock our own functions; test what the client sees (WS messages in/out) so tests survive refactors such as moving ws.py logic into the graph.
 - `FakeSTT` treats the audio bytes as the transcript; `b"<silence>"`, `b"<error>"` and `b"slow:<text>"` are control inputs.
 - Eval scoring is rule-based (`evals/scoring.py`): precision / recall / false-positive rate of grammar detection, correction accuracy against `fix` rules in `grammar_cases.jsonl`, format compliance, leak rate, reply length, TTFT and total latency. `THRESHOLDS` are the quality gates (exit code 1 on failure). Reports go to `evals/reports/` (gitignored) and record `prompt_sha` / `dataset_sha` so runs are comparable.
+- Coverage (`backend/.coveragerc`, branch coverage, `run_eval.py` and tests excluded) runs in CI and `dev.ps1 test`; CI fails below `fail_under` (85%, currently ~90%) and posts the per-file table to the run summary. Use the report to find untested risky paths, not to chase 100%: thin HTTP wrappers (`speaches.py`, `ollama.py`) and Whisper model loading are intentionally low.
 - `frontend/` has no build step and no tests; CI runs `node --check` on every JS file.
 
 ## Architecture

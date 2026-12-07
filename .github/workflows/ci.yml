@@ -41,9 +41,17 @@ jobs:
       - name: Format check (ruff)
         run: ruff format --check .
 
-      - name: Unit + integration tests
+      - name: Unit + integration tests (with coverage)
         # Every external service is faked, so no Ollama/Redis/Whisper is needed.
-        run: pytest -v --durations=5
+        # Fails if coverage drops below fail_under in .coveragerc.
+        run: pytest -v --durations=5 --cov --cov-report=term
+
+      - name: Coverage summary
+        # Shown on the run page; skip_covered hides files already at 100%.
+        if: always()
+        run: |
+          echo "## Test coverage" >> "$GITHUB_STEP_SUMMARY"
+          coverage report --format=markdown >> "$GITHUB_STEP_SUMMARY" || true
 
   frontend:
     name: Frontend (syntax check)

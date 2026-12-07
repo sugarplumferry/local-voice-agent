@@ -41,7 +41,7 @@ switch ($Command) {
         # Same checks as GitHub CI, in a throwaway container (works whether or not
         # the stack is up). Test deps are not in the image, so install them first.
         Write-Host "Running lint + tests in a throwaway backend container..." -ForegroundColor Cyan
-        docker compose run --rm --no-deps backend sh -c "pip install -q --disable-pip-version-check -r requirements-test.txt && ruff check . && ruff format --check . && python -m pytest -q"
+        docker compose run --rm --no-deps backend sh -c "pip install -q --disable-pip-version-check -r requirements-test.txt && ruff check . && ruff format --check . && python -m pytest -q --cov --cov-report=term"
     }
 
     "studio" {

@@ -30,3 +30,8 @@ _reference/
 
 # Eval reports (commit a chosen baseline with `git add -f`)
 backend/evals/reports/
+
+# coverage.py data / HTML report
+.coverage
+.coverage.*
+htmlcov/
