@@ -46,14 +46,22 @@ class FakeSTT:
 
 class FakeTTS:
     """Text-to-speech fake. Records every sentence it was asked to speak.
-    A sentence containing "<tts-fail>" raises."""
+    A sentence containing "<tts-fail>" raises; one containing "<slow-tts>"
+    takes 2 s (to test barge-in while the reply is being spoken)."""
 
     def __init__(self) -> None:
         self.spoken: list[str] = []
+        self.cancelled: list[str] = []
 
     async def text_to_speech(self, text: str) -> bytes:
         if "<tts-fail>" in text:
             raise RuntimeError("tts down")
+        if "<slow-tts>" in text:
+            try:
+                await asyncio.sleep(2.0)
+            except asyncio.CancelledError:
+                self.cancelled.append(text)
+                raise
         self.spoken.append(text)
         return b"wav:" + text.encode()
 

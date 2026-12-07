@@ -71,6 +71,26 @@ class TestRetryAfter:
 
         assert got is None if seconds is None else got == pytest.approx(seconds)
 
+    def test_retry_after_header_wins(self):
+        # Real SDK errors (groq/openai) carry the HTTP response with headers.
+        class Response:
+            status_code = 429
+            headers = {"retry-after": "7"}
+
+        exc = Exception("Rate limit reached. Please try again in 2s.")
+        exc.response = Response()
+
+        assert retry_after_seconds(exc) == 7.0
+
+    def test_unparseable_header_falls_back_to_message(self):
+        class Response:
+            headers = {"retry-after": "Wed, 21 Oct 2026 07:28:00 GMT"}
+
+        exc = Exception("Please try again in 3s.")
+        exc.response = Response()
+
+        assert retry_after_seconds(exc) == 3.0
+
 
 class TestFallback:
     async def test_first_healthy_candidate_answers(self, clock):

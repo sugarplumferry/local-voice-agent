@@ -269,6 +269,41 @@ class TestBargeIn:
         assert len(of_type(msgs, "done")) == 1
         assert len(env.llm.calls) == 1  # the cancelled turn never reached the LLM
 
+    def test_new_utterance_while_reply_is_being_spoken(self, socket, env):
+        # Cancel lands in the LLM/TTS phase, not in STT: the pending sentences
+        # of the old reply must be dropped, not spoken after the new one.
+        env.llm.queue("Old one <slow-tts>. Old two. Old three.", "New reply.")
+
+        socket.send_bytes(b"first thought")
+        while socket.receive_json()["type"] != "token":
+            pass  # first turn reached the LLM...
+        time.sleep(0.3)  # ...the fake LLM has finished; sentence 1 is in slow TTS, 2-3 are queued
+        msgs = speak(socket, "second thought")
+
+        assert "stop_playback" in [m["type"] for m in msgs]
+        assert env.tts.cancelled == ["Old one <slow-tts>."]
+        assert env.tts.spoken == ["New reply."]  # "Old two/three" were drained, never spoken
+        assert len(of_type(msgs, "done")) == 1
+
+
+class TestUserStillSpeaking:
+    def test_transcript_is_held_until_the_user_pauses(self, socket, env):
+        # Whisper can finish before the user has finished the thought. While the
+        # browser reports voice_state.active, the turn must not go to the LLM.
+        env.llm.queue("Got it.")
+        socket.send_json({"type": "voice_state", "active": True})
+
+        socket.send_bytes(b"I was thinking")
+        assert socket.receive_json()["type"] == "transcript_update"
+        time.sleep(0.5)
+        assert env.llm.calls == []  # held
+
+        socket.send_json({"type": "voice_state", "active": False})
+        msgs = collect(socket)
+
+        assert of_type(msgs, "transcript")[0]["text"] == "I was thinking"
+        assert len(env.llm.calls) == 1
+
 
 class TestFreeFallbackChain:
     """The "Free (auto)" provider through the real /ws handler: the first
