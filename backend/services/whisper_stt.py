@@ -1,6 +1,7 @@
 import asyncio
 import io
 import logging
+import re
 import threading
 from concurrent.futures import ThreadPoolExecutor
 
@@ -133,18 +134,29 @@ _MIN_AVG_LOGPROB = -1.0
 _MAX_NO_SPEECH_PROB = 0.6
 _MIN_TEXT_LEN_CHARS = 2
 
-# Frequent hallucination patterns (case-insensitive substring match on trimmed text).
-# Add to this list as you observe new ones in production logs.
+# Frequent hallucination patterns, matched per sentence (case-insensitive, end
+# punctuation ignored). Whisper learned them from YouTube outros, so they often
+# come several in one segment: "Thank you for watching. I'll see you guys in the
+# next video. Bye." Add to this list as you observe new ones (the trace review
+# flags them as unclear input).
 _HALLUCINATION_PHRASES = {
     "thank you",
     "thanks for watching",
+    "thank you for watching",
+    "thank you so much for watching",
     "please subscribe",
+    "please like and subscribe",
     "see you next time",
+    "see you in the next video",
+    "see you guys in the next video",
+    "i'll see you in the next video",
+    "i'll see you guys in the next video",
     "bye bye",
     "you",  # very common single-word hallucination on silence
-    ".",
-    "...",
 }
+# Fine on their own (a learner may say "Bye."), noise only next to a phrase above.
+_HALLUCINATION_FILLERS = {"bye", "thanks", "okay"}
+_SENTENCE_END = re.compile(r"[.!?]+")
 
 
 def _looks_like_whisper_garbage(text: str, avg_logprob: float, no_speech_prob: float) -> bool:
@@ -154,11 +166,13 @@ def _looks_like_whisper_garbage(text: str, avg_logprob: float, no_speech_prob: f
         return True
     if no_speech_prob > _MAX_NO_SPEECH_PROB:
         return True
-    lowered = text.lower().strip(" .!?,\"'")
-    # Punctuation-only output ("...", ". .") strips to "" — that is noise too.
-    if not lowered or lowered in _HALLUCINATION_PHRASES:
+    sentences = [p.strip(" ,\"'") for p in _SENTENCE_END.split(text.lower())]
+    sentences = [p for p in sentences if p]
+    # Punctuation-only output ("...", ". .") has no sentences: that is noise too.
+    if not sentences:
         return True
-    return False
+    known = [p in _HALLUCINATION_PHRASES for p in sentences]
+    return any(known) and all(k or p in _HALLUCINATION_FILLERS for k, p in zip(known, sentences, strict=True))
 
 
 whisper_service = WhisperService()

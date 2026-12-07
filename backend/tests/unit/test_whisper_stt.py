@@ -33,6 +33,21 @@ class TestHallucinationFilter:
     def test_real_speech_is_kept(self, text):
         assert not _looks_like_whisper_garbage(text, avg_logprob=-0.3, no_speech_prob=0.1)
 
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "Thank you for watching. I'll see you guys in the next video. Bye.",  # seen in a real trace
+            "Thank you for watching!",
+            "Please like and subscribe. Thanks.",
+        ],
+    )
+    def test_youtube_outros_are_dropped_even_several_in_one_segment(self, text):
+        assert _looks_like_whisper_garbage(text, avg_logprob=-0.2, no_speech_prob=0.1)
+
+    @pytest.mark.parametrize("text", ["Bye.", "Okay.", "I'll see you tomorrow. Bye.", "Thank you. I went home."])
+    def test_a_real_sentence_next_to_a_stock_phrase_is_kept(self, text):
+        assert not _looks_like_whisper_garbage(text, avg_logprob=-0.3, no_speech_prob=0.1)
+
     def test_low_confidence_is_dropped(self):
         assert _looks_like_whisper_garbage("I went home", avg_logprob=-1.5, no_speech_prob=0.1)
 
