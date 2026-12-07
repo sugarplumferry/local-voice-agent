@@ -121,7 +121,7 @@ LLM retry happens only **before the first token**. After that the client has alr
 
 - `SESSION_ID` is a new UUID on every page load and scopes `session:<id>:messages`: 50 turns, 7-day TTL.
 - `USER_ID` is persisted in localStorage (`voice_agent_user_id`) and scopes long-term facts: 30 max, 90-day TTL.
-- Any new field passed into the graph **must be declared in `graph/state.py` `AgentState`**, or LangGraph silently drops it. This already happened with `user_facts`. Build initial state with `new_turn_state()`. Non-serializable per-turn things (audio, services, queues, callbacks) go in `TurnIO`, not state.
+- Any new field passed into the graph **must be declared in `graph/state.py` `AgentState`**, or LangGraph silently drops it (this lost `user_facts` once). Now enforced: nodes are registered through `pipeline.NODES`, whose wrapper raises `UndeclaredStateKey` for an undeclared returned key, and a test requires `new_turn_state()` to set exactly the declared fields. Build initial state with `new_turn_state()`. Non-serializable per-turn things (audio, services, queues, callbacks) go in `TurnIO`, not state.
 
 ### WebSocket protocol
 

@@ -7,8 +7,8 @@ the turn is saved.
 
 import pytest
 
-from graph.pipeline import pipeline
-from graph.state import new_turn_state
+from graph.pipeline import UndeclaredStateKey, build_pipeline, pipeline
+from graph.state import AgentState, new_turn_state
 from tests.fakes import ScriptedLLM
 
 
@@ -41,3 +41,19 @@ async def test_text_in_turn_runs_without_a_context(llm, memory):
     assert final["response_text"] == "Nice!"
     assert final["feedback_text"] == 'By the way, you could say: "I go to school."'
     assert [m["content"] for m in await memory.get_messages("studio")] == ["I goes to school.", "Nice!"]
+
+
+def test_initial_state_sets_every_declared_field():
+    # LangGraph drops input keys AgentState doesn't declare, without an error.
+    assert set(new_turn_state("s", "u")) == set(AgentState.__annotations__)
+
+
+async def test_a_node_writing_an_undeclared_field_fails_loudly(llm, monkeypatch):
+    # The real past mistake (d0de06b): user_facts was used but not declared in AgentState,
+    # so LangGraph dropped it and the model never saw the facts.
+    declared = {k: v for k, v in AgentState.__annotations__.items() if k != "user_facts"}
+    monkeypatch.setattr(AgentState, "__annotations__", declared)
+    llm.queue("Nice!")
+
+    with pytest.raises(UndeclaredStateKey, match=r"load_context_node returned \['user_facts'\]"):
+        await build_pipeline().ainvoke(new_turn_state("studio", "studio", current_input="Hi."))
