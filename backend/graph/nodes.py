@@ -226,20 +226,18 @@ async def llm_response_node(state: AgentState, config: RunnableConfig) -> dict:
 
     chunks: list[str] = []
     llm_used: str | None = None  # set by FallbackChatModel: which free provider answered
-    last_err: BaseException | None = None
     for attempt in range(LLM_MAX_ATTEMPTS):
-        chunks = []  # restart accumulator on each attempt
         try:
             async for chunk in llm.astream(messages, config=config):
                 if chunk.content:
                     chunks.append(chunk.content)
                 llm_used = llm_used or getattr(chunk, "response_metadata", {}).get("llm_candidate")
-            last_err = None
             break
         except BaseException as exc:  # noqa: BLE001 — we classify below
-            last_err = exc
             kind = _classify_llm_error(exc)
-            if kind == "hard" or attempt == LLM_MAX_ATTEMPTS - 1:
+            # Once a token has streamed, the client has shown (and maybe spoken)
+            # it; a retry would replay the reply from the start, so fail instead.
+            if kind == "hard" or chunks or attempt == LLM_MAX_ATTEMPTS - 1:
                 logger.error(
                     "LLM failure (kind=%s, attempt=%d/%d): %s",
                     kind,
@@ -258,9 +256,6 @@ async def llm_response_node(state: AgentState, config: RunnableConfig) -> dict:
                 exc,
             )
             await asyncio.sleep(wait)
-
-    if last_err is not None and not chunks:
-        raise last_err
 
     response_text, feedback_text = split_grammar_feedback("".join(chunks))
 

@@ -230,6 +230,20 @@ class TestFailures:
 
         assert msgs[-1]["type"] == "error"
 
+    def test_mid_stream_llm_failure_is_not_retried(self, socket, env, monkeypatch):
+        # Part of the reply was already shown and queued for speech; a retry
+        # would replay it from the start, so the learner would get it twice.
+        from tests.fakes import FakeAPIError, failing
+
+        model = failing(FakeAPIError(500), after_tokens=3, text="I think that is great.")
+        monkeypatch.setattr("graph.nodes._get_llm", lambda config, **kw: model)
+
+        msgs = speak(socket, "Hello there.")
+
+        assert model.calls == 1
+        assert msgs[-1]["type"] == "error"
+        assert streamed_text(msgs).count("I think") <= 1
+
     def test_one_failed_tts_sentence_does_not_break_the_turn(self, socket, env):
         env.llm.queue("First sentence. Broken <tts-fail> one. Last sentence.")
 
