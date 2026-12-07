@@ -9,6 +9,7 @@ from langchain_ollama import ChatOllama
 from config import settings
 from services.speaches import SpeachesService
 
+from .reply_stream import GRAMMAR_MARKER
 from .state import AgentState
 
 logger = logging.getLogger(__name__)
@@ -42,10 +43,6 @@ def _classify_llm_error(exc: BaseException) -> str:
 
 
 _speaches = SpeachesService()
-
-# Marker the LLM appends when it detects a grammar error.
-# Must match the detection string used in ws.py.
-GRAMMAR_MARKER = "\nGRAMMAR:"
 
 SYSTEM_PROMPT = (
     "You are a friendly English speaking practice partner. "

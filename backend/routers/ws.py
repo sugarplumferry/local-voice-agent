@@ -30,8 +30,9 @@ from langchain_core.messages import HumanMessage, SystemMessage
 
 from config import settings
 from graph.llm_router import FALLBACK_ATTEMPT_KEY
-from graph.nodes import GRAMMAR_MARKER, _get_llm
+from graph.nodes import _get_llm
 from graph.pipeline import pipeline
+from graph.reply_stream import ReplyStreamer
 from graph.state import AgentState
 from services.redis_memory import RedisMemory
 from services.speaches import SpeachesService
@@ -41,27 +42,6 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 _memory = RedisMemory()
 _speaches = SpeachesService()
-
-# Sentence boundary — . ! ? (optionally followed by closing quotes/parens), then
-# whitespace or the end of the buffer.
-_SENTENCE_BOUNDARY = re.compile(r'[.!?]["\')]*(?:\s+|$)')
-
-
-def _pop_sentences(buf: str) -> tuple[list[str], str]:
-    """Split every complete sentence off the front of `buf`.
-
-    Streamed chunks are arbitrary slices (e.g. "e. Last s"), so a sentence can
-    end in the middle of a chunk — checking only the end of the buffer would
-    merge several sentences into one TTS request and delay the first audio.
-    Returns (complete_sentences, remainder)."""
-    sentences: list[str] = []
-    start = 0
-    for m in _SENTENCE_BOUNDARY.finditer(buf):
-        sentence = buf[start : m.end()].strip()
-        if sentence:
-            sentences.append(sentence)
-        start = m.end()
-    return sentences, buf[start:]
 
 
 def _build_providers(user_settings: dict) -> dict:
@@ -430,10 +410,7 @@ async def _handle_utterance(
     }
 
     accumulated: dict = {}
-    sentence_buf = ""
-    response_acc = ""  # full accumulator; tracks every token from the model
-    committed_len = 0  # chars of response_acc already forwarded to the client
-    reply_done = False  # True once the GRAMMAR: marker is fully detected
+    reply = ReplyStreamer()  # hides the GRAMMAR: correction, cuts sentences for TTS
     tts_elapsed_total = 0.0
 
     # Ordered TTS queue: a single runner processes sentences in order so audio
@@ -470,39 +447,11 @@ async def _handle_utterance(
                     and FALLBACK_ATTEMPT_KEY not in event.get("metadata", {})
                 ):
                     content = getattr(event["data"]["chunk"], "content", None)
-                    if content and not reply_done:
-                        response_acc += content
-
-                        marker_pos = response_acc.find(GRAMMAR_MARKER)
-                        if marker_pos >= 0:
-                            # Marker fully present — commit only the clean prefix
-                            reply_done = True
-                            to_send = response_acc[committed_len:marker_pos]
-                        else:
-                            # Hold back the last (marker_len-1) chars; they might be
-                            # the start of a marker that completes in the next chunk.
-                            safe_end = max(
-                                committed_len,
-                                len(response_acc) - len(GRAMMAR_MARKER) + 1,
-                            )
-                            to_send = response_acc[committed_len:safe_end]
-                            committed_len = safe_end
-
-                        if to_send:
-                            await _send(ws, {"type": "token", "content": to_send})
-                            sentences, sentence_buf = _pop_sentences(sentence_buf + to_send)
-                            for sentence in sentences:
-                                await tts_queue.put(sentence)
-
-                        if reply_done:
-                            # Trim any partial marker prefix left in sentence_buf
-                            for trim in range(len(GRAMMAR_MARKER), 0, -1):
-                                if sentence_buf.endswith(GRAMMAR_MARKER[:trim]):
-                                    sentence_buf = sentence_buf[:-trim]
-                                    break
-                            if sentence_buf.strip():
-                                await tts_queue.put(sentence_buf.strip())
-                                sentence_buf = ""
+                    visible, sentences = reply.feed(content or "")
+                    if visible:
+                        await _send(ws, {"type": "token", "content": visible})
+                    for sentence in sentences:
+                        await tts_queue.put(sentence)
 
                 elif kind == "on_chain_end" and node:
                     output = event.get("data", {}).get("output", {})
@@ -525,18 +474,12 @@ async def _handle_utterance(
             await _send(ws, {"type": "error", "message": str(exc)})
             return
 
-        # Release any chars held back in the safety buffer (no marker found)
-        if not reply_done and committed_len < len(response_acc):
-            leftover = response_acc[committed_len:]
-            await _send(ws, {"type": "token", "content": leftover})
-            sentence_buf += leftover
-
-        # Flush any remaining response text (the last sentence may lack punctuation)
-        if not reply_done:
-            sentences, rest = _pop_sentences(sentence_buf)
-            for sentence in [*sentences, rest.strip()]:
-                if sentence:
-                    await tts_queue.put(sentence)
+        # Release held-back chars and the unpunctuated last sentence
+        visible, sentences = reply.finish()
+        if visible:
+            await _send(ws, {"type": "token", "content": visible})
+        for sentence in sentences:
+            await tts_queue.put(sentence)
 
         # Signal TTS runner to stop and wait for all audio to be sent
         await tts_queue.put(None)

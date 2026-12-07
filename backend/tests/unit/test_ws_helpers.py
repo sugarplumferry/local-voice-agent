@@ -164,29 +164,6 @@ class TestBuildProviders:
         assert p["pipeline_config"]["configurable"]["llm_provider"] == "openai"
 
 
-# ─── Sentence boundary (decides when text is sent to TTS) ────────────────────
-
-
-class TestPopSentences:
-    @pytest.mark.parametrize(
-        ("buf", "sentences", "rest"),
-        [
-            ("Hello.", ["Hello."], ""),
-            ("Really? Wow!", ["Really?", "Wow!"], ""),
-            ('He said "hi." Then', ['He said "hi."'], "Then"),
-            ("(It works.) ok", ["(It works.)"], "ok"),
-            ("Hello", [], "Hello"),
-            ("Hi, how", [], "Hi, how"),
-            ("It costs 3.5 million", [], "It costs 3.5 million"),  # no space after the dot
-            # Regression: the boundary is in the middle of the buffer, not at its end.
-            ("Broken one. Last s", ["Broken one."], "Last s"),
-            ("One. Two. Thr", ["One.", "Two."], "Thr"),
-        ],
-    )
-    def test_split(self, buf, sentences, rest):
-        assert ws._pop_sentences(buf) == (sentences, rest)
-
-
 # ─── Waiting for the user to stop talking ────────────────────────────────────
 
 
