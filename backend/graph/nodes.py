@@ -223,6 +223,7 @@ async def transcribe_node(state: AgentState, config: RunnableConfig, runtime: Ru
         write({"type": "transcript_update", "text": text.strip()})
     elapsed = round(time.perf_counter() - start, 4)
     text = text.strip()
+    turn.mark("stt_done")
 
     if text and turn.session.get("user_speaking"):
         # The user is still mid-sentence: hold the transcript. If they keep
@@ -232,6 +233,7 @@ async def transcribe_node(state: AgentState, config: RunnableConfig, runtime: Ru
         await wait_user_silent(turn.session, grace_s=0.3)
         logger.info("Resumed (user paused)")
     if text:
+        turn.mark("transcript")  # later than stt_done only if the transcript was held
         write({"type": "transcript", "text": text})
 
     return {"current_input": text, "node_timings": {**state["node_timings"], "transcribe_node": elapsed}}
@@ -245,9 +247,11 @@ def after_transcribe(state: AgentState) -> str:
 async def load_context_node(state: AgentState, config: RunnableConfig, runtime: Runtime[TurnIO] | None = None) -> dict:
     """Recent + keyword-relevant history for this session, and the learner's
     long-term facts."""
-    memory = turn_io(runtime)[0].memory or _memory
+    turn = turn_io(runtime)[0]
+    memory = turn.memory or _memory
     messages = await memory.get_relevant_messages(state["session_id"], state["current_input"])
     user_facts = await memory.get_user_facts(state.get("user_id") or state["session_id"])
+    turn.mark("context_loaded")
     return {"messages": messages, "user_facts": user_facts}
 
 
@@ -256,6 +260,7 @@ def _show(turn: TurnIO, write, released: tuple[str, list[str]]) -> None:
     if visible:
         write({"type": "token", "content": visible})
     for sentence in sentences:
+        turn.mark("first_sentence")  # TTS can start speaking now
         turn.sentences.put_nowait(sentence)
 
 
@@ -277,6 +282,7 @@ async def llm_response_node(state: AgentState, config: RunnableConfig, runtime: 
             try:
                 async for chunk in llm.astream(messages, config=config):
                     if chunk.content:
+                        turn.mark("llm_first_token")
                         chunks.append(chunk.content)
                         _show(turn, write, reply.feed(chunk.content))
                     llm_used = llm_used or getattr(chunk, "response_metadata", {}).get("llm_candidate")
@@ -305,6 +311,7 @@ async def llm_response_node(state: AgentState, config: RunnableConfig, runtime: 
                 )
                 await asyncio.sleep(wait)
         _show(turn, write, reply.finish())
+        turn.mark("llm_done")
     finally:
         turn.sentences.put_nowait(None)  # tts_node stops, even if we failed
 
@@ -345,8 +352,10 @@ async def tts_node(state: AgentState, runtime: Runtime[TurnIO] | None = None) ->
             audio_bytes = await turn.tts.text_to_speech(sentence)
             spent += time.perf_counter() - t0
             write({"type": "audio", "content": base64.b64encode(audio_bytes).decode()})
+            turn.mark("first_audio")  # the headline number: learner stops talking → first speech out
         except Exception:
             logger.exception("TTS error for chunk: %r", sentence)
+    turn.mark("tts_done")
 
     return {"node_timings": {**state["node_timings"], "tts_node": round(spent, 4)}}
 
@@ -357,10 +366,12 @@ _background: set[asyncio.Task] = set()  # keeps fire-and-forget tasks from being
 async def save_turn_node(state: AgentState, config: RunnableConfig, runtime: Runtime[TurnIO] | None = None) -> dict:
     """Store the turn in the session history, then start long-term fact
     extraction in the background (it must not delay `done`)."""
+    turn = turn_io(runtime)[0]
+    timeline = {"timeline": dict(turn.timeline)} if turn.timeline else {}
     response_text = state.get("response_text")
     if not response_text:
-        return {}
-    memory = turn_io(runtime)[0].memory or _memory
+        return timeline
+    memory = turn.memory or _memory
     await memory.add_turn(state["session_id"], state["current_input"], response_text)
 
     from . import facts  # imported here: facts imports this module
@@ -376,4 +387,4 @@ async def save_turn_node(state: AgentState, config: RunnableConfig, runtime: Run
     )
     _background.add(task)
     task.add_done_callback(_background.discard)
-    return {}
+    return timeline

@@ -31,6 +31,10 @@ class AgentState(TypedDict):
     # Per-node elapsed seconds — merged, because llm_response_node and tts_node
     # run in parallel and both report
     node_timings: Annotated[dict[str, float], _merge_dicts]
+    # Seconds from audio arrival to each milestone (TurnIO.timeline), copied in
+    # by save_turn_node: stt_done, transcript, context_loaded, llm_first_token,
+    # first_sentence, first_audio, llm_done, tts_done
+    timeline: dict[str, float]
 
 
 def new_turn_state(session_id: str, user_id: str, current_input: str = "") -> AgentState:
@@ -47,4 +51,5 @@ def new_turn_state(session_id: str, user_id: str, current_input: str = "") -> Ag
         "grammar_error": False,
         "llm_used": None,
         "node_timings": {},
+        "timeline": {},
     }

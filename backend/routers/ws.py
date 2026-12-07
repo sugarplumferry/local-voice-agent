@@ -16,13 +16,15 @@ Protocol (all JSON except the binary WAV frames):
     {type: "feedback",          content: str}
     {type: "audio",             content: str}  — base64 WAV (one per sentence)
     {type: "stop_playback"}                    — barge-in: drop queued / playing audio
-    {type: "done",              node_timings: dict}
+    {type: "done",              node_timings: dict, timeline: dict}  — timeline: seconds
+                                               since the audio arrived (first_audio, ...)
     {type: "error",             message: str}
 """
 
 import asyncio
 import json
 import logging
+import time
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
@@ -133,6 +135,7 @@ async def websocket_endpoint(ws: WebSocket) -> None:
                     )
 
             elif msg.get("bytes"):
+                received_at = time.perf_counter()  # the learner just stopped talking: the timeline starts here
                 # Barge-in: a new utterance arrived while the previous one is
                 # still being processed. Cancel everything cleanly:
                 #  1. tell the client to stop any audio currently playing
@@ -149,7 +152,7 @@ async def websocket_endpoint(ws: WebSocket) -> None:
                         logger.exception("Previous task raised during barge-in cancel")
 
                 current_task = asyncio.create_task(
-                    _handle_utterance(ws, msg["bytes"], session_id, user_id, providers, session_state)
+                    _handle_utterance(ws, msg["bytes"], session_id, user_id, providers, session_state, received_at)
                 )
 
     except WebSocketDisconnect:
@@ -173,6 +176,7 @@ async def _handle_utterance(
     user_id: str,
     providers: dict,
     session_state: dict,
+    received_at: float | None = None,
 ) -> None:
     """Run one voice turn through the graph. The nodes stream every protocol
     message themselves (stream_mode="custom"); this forwards them as-is and
@@ -187,6 +191,7 @@ async def _handle_utterance(
         tts=providers["tts"],
         memory=_memory,
         session=session_state,
+        started_at=received_at or time.perf_counter(),
     )
     config = {
         **pipeline_config,
@@ -208,4 +213,6 @@ async def _handle_utterance(
         await _send(ws, {"type": "error", "message": str(exc)})
         return
 
-    await _send(ws, {"type": "done", "node_timings": final.get("node_timings", {})})
+    await _send(
+        ws, {"type": "done", "node_timings": final.get("node_timings", {}), "timeline": final.get("timeline", {})}
+    )

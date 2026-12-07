@@ -8,7 +8,11 @@ Nodes read it from `runtime.context`. It holds:
   - the sentence queue between llm_response_node and tts_node, which run in
     parallel so speech starts while the model is still writing;
   - per-connection state (user_speaking, last_feedback), which the websocket
-    loop updates while the graph is running.
+    loop updates while the graph is running;
+  - the turn's timeline: seconds from the moment the learner's audio reached
+    the server to each milestone (see TurnIO.mark). save_turn_node copies it
+    into state, so it is traced and the trace review can show where the time
+    between "learner stopped talking" and "first audio" went.
 
 Nodes send protocol messages ({"type": "token", ...}) to the client with
 `runtime.stream_writer`; the caller reads them with stream_mode="custom".
@@ -50,6 +54,15 @@ class TurnIO:
     memory: Any = None  # RedisMemory; None → the graph's default instance
     session: dict = field(default_factory=dict)  # per connection: user_speaking, last_feedback
     sentences: asyncio.Queue = field(default_factory=asyncio.Queue)  # str, then None when the reply ends
+    started_at: float | None = None  # time.perf_counter() when the audio / text arrived; None = no timeline
+    timeline: dict[str, float] = field(default_factory=dict)
+
+    def mark(self, milestone: str) -> None:
+        """Record when `milestone` first happened, in seconds since started_at.
+        Only the first call per name counts. No-op without started_at (Studio,
+        direct node calls)."""
+        if self.started_at is not None and milestone not in self.timeline:
+            self.timeline[milestone] = round(time.perf_counter() - self.started_at, 3)
 
 
 def _drop(_msg: Any) -> None:

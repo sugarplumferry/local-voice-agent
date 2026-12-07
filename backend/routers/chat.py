@@ -6,6 +6,7 @@ On failure the stream ends with an `error` event instead of `done`.
 
 import json
 import logging
+import time
 
 from fastapi import APIRouter
 from pydantic import BaseModel
@@ -31,7 +32,7 @@ class ChatRequest(BaseModel):
 @router.post("/chat")
 async def chat(request: ChatRequest):
     async def event_generator():
-        turn = TurnIO(tts=_speaches, memory=_memory)
+        turn = TurnIO(tts=_speaches, memory=_memory, started_at=time.perf_counter())
         # No user_id in this API: long-term facts are scoped to the session.
         state = new_turn_state(request.session_id, request.session_id, current_input=request.text)
         final: dict = {}
@@ -52,6 +53,9 @@ async def chat(request: ChatRequest):
             yield {"event": "error", "data": json.dumps({"message": str(exc)})}
             return
 
-        yield {"event": "done", "data": json.dumps({"node_timings": final.get("node_timings", {})})}
+        yield {
+            "event": "done",
+            "data": json.dumps({"node_timings": final.get("node_timings", {}), "timeline": final.get("timeline", {})}),
+        }
 
     return EventSourceResponse(event_generator())

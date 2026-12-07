@@ -126,6 +126,25 @@ class TestTurn:
 
         assert {"transcribe_node", "llm_response_node", "tts_node"} <= set(done["node_timings"])
 
+    def test_done_reports_the_timeline_in_order(self, socket, env):
+        env.llm.queue("Great. Tell me more.")
+
+        timeline = speak(socket, "Hello there.")[-1]["timeline"]
+
+        order = ["stt_done", "transcript", "context_loaded", "llm_first_token", "first_sentence", "first_audio"]
+        assert [timeline[m] for m in order] == sorted(timeline[m] for m in order)
+        assert timeline["first_audio"] <= timeline["tts_done"]
+
+    def test_first_audio_waits_for_speech_not_text(self, socket, env):
+        # The headline latency is "learner stops talking → first audio", so a
+        # slow TTS must show up in it even though the text was ready long before.
+        env.llm.queue("Slow one <slow-tts>. Fast one.")
+
+        timeline = speak(socket, "Hello there.")[-1]["timeline"]
+
+        assert timeline["first_sentence"] < 1
+        assert timeline["first_audio"] >= 2
+
     def test_learner_message_is_sent_to_llm(self, socket, env):
         env.llm.queue("Great.")
 
