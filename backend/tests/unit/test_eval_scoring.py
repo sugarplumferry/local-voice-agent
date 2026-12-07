@@ -159,3 +159,42 @@ class TestDataset:
     def test_both_classes_are_represented(self, cases):
         assert sum(c["error"] for c in cases) >= 20
         assert sum(not c["error"] for c in cases) >= 15
+
+
+class TestMarkdownReport:
+    def _report(self, results, passed):
+        from evals.report_md import render_markdown
+
+        meta = {
+            "provider": "groq",
+            "model": "m",
+            "repeat": 1,
+            "git_commit": "abc",
+            "prompt_sha": "p",
+            "dataset_sha": "d",
+        }
+        cases = [{**r.__dict__, "predicted_error": r.predicted_error} for r in results]
+        return render_markdown({"meta": meta, "metrics": summarize(results), "passed": passed, "cases": cases})
+
+    def test_shows_verdict_gates_and_flagged_cases(self):
+        results = [
+            score_case(ERROR_CASE, "Nice!", GOOD_FEEDBACK, 0.2, 1.0),
+            score_case({**ERROR_CASE, "id": "t-2"}, "Nice!", None, 0.2, 1.0),
+        ]
+
+        md = self._report(results, passed=False)
+
+        assert "❌ FAIL" in md
+        assert "| Recall (errors caught) | 0.5 | >= 0.7 | ❌ |" in md
+        assert "`t-2` | error not caught" in md
+
+    def test_clean_run_has_no_flagged_table(self):
+        md = self._report([score_case(OK_CASE, "Nice!", None, 0.2, 1.0)], passed=True)
+
+        assert "✅ PASS" in md
+        assert "None. 🎉" in md
+
+    def test_pipes_in_model_output_do_not_break_the_table(self):
+        bad = score_case(ERROR_CASE, "Nice!", "say | this", 0.2, 1.0)
+
+        assert r"say \| this" in self._report([bad], passed=False)

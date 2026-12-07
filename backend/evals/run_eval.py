@@ -77,6 +77,7 @@ async def main(args: argparse.Namespace) -> int:
     from langchain_core.callbacks import AsyncCallbackHandler
 
     from config import settings
+    from evals.report_md import render_markdown
     from evals.scoring import THRESHOLDS, check_thresholds, result_to_dict, score_case, summarize
     from graph.llm_router import is_rate_limit, retry_after_seconds
     from graph.nodes import SYSTEM_PROMPT, llm_response_node
@@ -186,12 +187,22 @@ async def main(args: argparse.Namespace) -> int:
         or REPORTS_DIR
         / f"{datetime.now():%Y%m%d-%H%M%S}_{args.provider}_{model.replace('/', '-').replace(':', '-')}.json"
     )
-    out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
+    write_reports(report, out, render_markdown(report))
 
     print_summary(report)
-    print(f"\nReport: {out}")
+    print(f"\nReport: {out} (+ .md)")
     return 0 if not failures else 1
+
+
+def write_reports(report: dict, out: Path, markdown: str) -> None:
+    """JSON + Markdown next to it; on GitHub Actions also the job summary,
+    which shows on the run page with no artifact download needed."""
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
+    out.with_suffix(".md").write_text(markdown, encoding="utf-8")
+    if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
+        with open(summary, "a", encoding="utf-8") as f:
+            f.write(markdown)
 
 
 class Throttle:

@@ -58,4 +58,4 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: eval-report
-          path: backend/evals/reports/report.json
+          path: backend/evals/reports/report.*
