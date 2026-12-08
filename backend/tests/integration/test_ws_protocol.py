@@ -145,6 +145,21 @@ class TestTurn:
         assert timeline["first_sentence"] < 1
         assert timeline["first_audio"] >= 2
 
+    def test_first_sentence_is_spoken_while_the_model_is_still_writing(self, socket, env):
+        # The point of sentence-level TTS: the learner hears the first sentence
+        # without waiting for the whole reply.
+        env.llm.queue("Nice one. <pause>What else did you do?")
+
+        msgs = speak(socket, "Hello there.")
+        types = [m["type"] for m in msgs]
+        first_audio = types.index("audio")
+        last_token = max(i for i, t in enumerate(types) if t == "token")
+        timeline = msgs[-1]["timeline"]
+
+        assert streamed_text(msgs) == "Nice one. What else did you do?"
+        assert first_audio < last_token, f"first audio came after the whole reply: {types}"
+        assert timeline["first_audio"] < timeline["llm_done"]
+
     def test_learner_message_is_sent_to_llm(self, socket, env):
         env.llm.queue("Great.")
 

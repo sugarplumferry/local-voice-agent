@@ -7,11 +7,13 @@ so tests check behaviour, not which internal function was called.
 """
 
 import asyncio
+import time
 from collections.abc import Iterator
 from typing import Any, ClassVar
 
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
-from langchain_core.messages import AIMessage, BaseMessage
+from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage
+from langchain_core.outputs import ChatGenerationChunk
 
 
 class FakeSTT:
@@ -69,13 +71,27 @@ class FakeTTS:
 class RecordingChatModel(GenericFakeChatModel):
     """LangChain's fake chat model (streams word by word and fires the real
     callbacks, so astream_events behaves like a real model) plus a record of
-    the prompts it received."""
+    the prompts it received.
 
+    "<pause>" in a reply waits PAUSE_S before the rest is streamed and is not
+    part of the reply text ("Nice one. <pause>What else?" → "Nice one. What else?").
+    Use it to see what reaches the client while the model is still writing."""
+
+    PAUSE: ClassVar[str] = "<pause>"
+    PAUSE_S: ClassVar[float] = 1.0
     inbox: ClassVar[list[list[BaseMessage]]] = []
 
     def _stream(self, messages, stop=None, run_manager=None, **kwargs):
         type(self).inbox.append(messages)
-        yield from super()._stream(messages, stop=stop, run_manager=run_manager, **kwargs)
+        for chunk in super()._stream(messages, stop=stop, run_manager=run_manager, **kwargs):
+            if self.PAUSE in chunk.text:
+                # Sync on purpose: LangChain runs a sync _stream in a worker thread,
+                # one chunk at a time, so this doesn't block the event loop.
+                time.sleep(self.PAUSE_S)
+                chunk = ChatGenerationChunk(
+                    message=AIMessageChunk(content=chunk.text.replace(self.PAUSE, ""), id=chunk.message.id)
+                )
+            yield chunk
 
 
 class ScriptedLLM:
