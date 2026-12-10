@@ -1,4 +1,10 @@
 {
+  "permissions": {
+    "deny": [
+      "Edit(/_reference/**)",
+      "Write(/_reference/**)"
+    ]
+  },
   "hooks": {
     "PostToolUse": [
       {
