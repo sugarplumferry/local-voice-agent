@@ -10,13 +10,19 @@ Usage (from backend/):
     python -m evals.run_eval --provider openai --model gpt-4o-mini         # needs OPENAI_API_KEY
     python -m evals.run_eval --provider cerebras                           # needs CEREBRAS_API_KEY
     python -m evals.run_eval --provider gemini                             # needs GEMINI_API_KEY
-    python -m evals.run_eval --provider free     # the production fallback chain (all keys that are set)
+    python -m evals.run_eval --provider free     # EVERY model in LLM_FREE_CHAIN, one after another
     python -m evals.run_eval --repeat 3 --only tense,agree
+
+--provider free gates each chain entry on its own. Production falls back to any of
+them when the one before is rate-limited, so each one answers learners; running the
+chain as a whole only measured whichever model came first (a model further down,
+gpt-oss-20b, echoed the correction as its reply and nobody noticed).
 
 Free tiers allow ~30 requests/min, so cloud runs are throttled (--rpm) and a 429
 is waited out (the provider's "try again in Xs") instead of failing the case.
 
-A JSON report is written to evals/reports/. Exit code 1 = a quality gate failed.
+A JSON report per model is written to evals/reports/. Exit code 1 = a quality gate
+failed for any model.
 """
 
 import argparse
@@ -69,11 +75,66 @@ def sha(text: str) -> str:
     return hashlib.sha256(text.encode()).hexdigest()[:12]
 
 
+def first_key(raw: str | None) -> str | None:
+    keys = [k.strip() for k in (raw or "").split(",") if k.strip()]
+    return keys[0] if keys else None
+
+
+def chain_targets(chain: str, keys: dict[str, str | None], default_models: dict[str, str]) -> tuple[list, list]:
+    """(provider, model) for every LLM_FREE_CHAIN entry that has a key, and the entries
+    skipped for lack of one (production skips them too). A "local" entry is Ollama."""
+    targets, skipped = [], []
+    for entry in (e.strip() for e in chain.split(",") if e.strip()):
+        provider, _, model = entry.partition(":")
+        if provider == "local":
+            targets.append(("local", model or default_models["local"]))
+        elif keys.get(provider):
+            targets.append((provider, model or default_models.get(provider, "")))
+        else:
+            skipped.append(entry)
+    return targets, skipped
+
+
+def report_path(out: Path | None, provider: str, model: str, several: bool) -> Path:
+    slug = f"{provider}_{model.replace('/', '-').replace(':', '-')}"
+    if out is None:
+        return REPORTS_DIR / f"{datetime.now():%Y%m%d-%H%M%S}_{slug}.json"
+    return out.with_name(f"{out.stem}_{slug}{out.suffix}") if several else out
+
+
 async def main(args: argparse.Namespace) -> int:
     # settings is built at import time, so the local model override must be set first.
     if args.provider == "local" and args.model:
         os.environ["OLLAMA_MODEL"] = args.model
 
+    from config import settings
+
+    defaults = {"local": settings.ollama_model}
+    defaults |= {p: getattr(settings, f"{p}_model", "") for p in CLOUD_PROVIDERS if hasattr(settings, f"{p}_model")}
+    if args.provider == "free":
+        keys = {p: first_key(getattr(settings, f"{p}_api_key", None)) for p in CLOUD_PROVIDERS}
+        targets, skipped = chain_targets(settings.llm_free_chain, keys, defaults)
+        if skipped:
+            print(f"Skipped (no API key, so production skips them too): {', '.join(skipped)}")
+        if not targets:
+            sys.exit("--provider free: no LLM_FREE_CHAIN entry has an API key")
+    elif args.provider == "local":
+        targets = [("local", settings.ollama_model)]
+    else:
+        targets = [(args.provider, args.model or defaults.get(args.provider) or "gpt-4o-mini")]
+
+    failed = []
+    for provider, model in targets:
+        out = report_path(args.out, provider, model, several=len(targets) > 1)
+        if not await run_target(args, provider, model, out):
+            failed.append(f"{provider}:{model}")
+    if len(targets) > 1:
+        print("\n== Chain: " + ("every model passed" if not failed else "FAILED: " + ", ".join(failed)))
+    return 1 if failed else 0
+
+
+async def run_target(args: argparse.Namespace, provider: str, model: str, out: Path) -> bool:
+    """Run the dataset against one provider/model, write its report; True if every gate passed."""
     from langchain_core.callbacks import AsyncCallbackHandler
 
     from config import settings
@@ -84,26 +145,19 @@ async def main(args: argparse.Namespace) -> int:
     from graph.state import new_turn_state
 
     configurable: dict = {}
-    model = settings.ollama_model
-    if args.provider in CLOUD_PROVIDERS:
-        env = f"{args.provider.upper()}_API_KEY"
-        keys = [k.strip() for k in os.environ.get(env, "").split(",") if k.strip()]
-        if not keys:
+    if provider != "local":
+        env = f"{provider.upper()}_API_KEY"
+        key = first_key(os.environ.get(env) or getattr(settings, f"{provider}_api_key", None))
+        if not key:
             sys.exit(f"{env} is not set")
-        model = args.model or getattr(settings, f"{args.provider}_model", None) or "gpt-4o-mini"
-        configurable = {"llm_provider": args.provider, f"{args.provider}_api_key": keys[0], "llm_model": model}
-    elif args.provider == "free":
-        configurable = {"llm_provider": "free"}
-        model = settings.llm_free_chain
+        configurable = {"llm_provider": provider, f"{provider}_api_key": key, "llm_model": model}
 
     cases = load_cases(args.only) * args.repeat
-    concurrency = args.concurrency or (1 if args.provider == "local" else 2)
-    rpm = args.rpm or {"local": None, "free": 60}.get(args.provider, 20)
+    concurrency = args.concurrency or (1 if provider == "local" else 2)
+    rpm = args.rpm or (None if provider == "local" else 20)
     sem = asyncio.Semaphore(concurrency)
     throttle = Throttle(rpm)
-    print(
-        f"Running {len(cases)} cases on {args.provider}:{model} (concurrency {concurrency}, rpm {rpm})...", flush=True
-    )
+    print(f"Running {len(cases)} cases on {provider}:{model} (concurrency {concurrency}, rpm {rpm})...", flush=True)
 
     class FirstToken(AsyncCallbackHandler):
         """Records when the first streamed token arrives (time to first token)."""
@@ -158,7 +212,7 @@ async def main(args: argparse.Namespace) -> int:
     report = {
         "meta": {
             "time": datetime.now(UTC).isoformat(timespec="seconds"),
-            "provider": args.provider,
+            "provider": provider,
             "model": model,
             "repeat": args.repeat,
             "git_commit": git_commit(),
@@ -172,16 +226,11 @@ async def main(args: argparse.Namespace) -> int:
         "cases": [result_to_dict(r) for r in results],
     }
 
-    out = (
-        args.out
-        or REPORTS_DIR
-        / f"{datetime.now():%Y%m%d-%H%M%S}_{args.provider}_{model.replace('/', '-').replace(':', '-')}.json"
-    )
     write_reports(report, out, render_markdown(report))
 
     print_summary(report)
     print(f"\nReport: {out} (+ .md)")
-    return 0 if not failures else 1
+    return not failures
 
 
 def write_reports(report: dict, out: Path, markdown: str) -> None:

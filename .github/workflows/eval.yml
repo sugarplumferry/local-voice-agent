@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       provider:
-        description: "Provider (free = the production fallback chain)"
+        description: "Provider (free = every model in LLM_FREE_CHAIN, each gated on its own)"
         type: choice
         options: [groq, gemini, mistral, cerebras, free]
         default: groq
@@ -26,7 +26,7 @@ permissions:
 jobs:
   grammar-eval:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 90  # --provider free runs every chain model in turn
     defaults:
       run:
         working-directory: backend
@@ -58,4 +58,4 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: eval-report
-          path: backend/evals/reports/report.*
+          path: backend/evals/reports/report*
