@@ -85,6 +85,61 @@ class TestScoreCase:
         assert "too_long" in score_case(OK_CASE, "word " * 41, None, 0.3, 1.0).flags
 
 
+def _case(input_: str, error: bool = True) -> dict:
+    return {"id": "x", "type": "t", "input": input_, "error": error, "fix": {}}
+
+
+class TestParrot:
+    """Real replies recorded on 2026-12-07/08 (evals/reports, gitignored), copied verbatim.
+    gpt-oss-20b answered a third of all turns with the learner's sentence (or its
+    correction) and every other gate still passed."""
+
+    PARROTS = [
+        # (learner, spoken reply, feedback or None) — all from openai/gpt-oss-20b
+        ("She have two cats.", "She has two cats.", 'By the way, you could say: "She has two cats."'),
+        ("Last weekend I watch a movie with my friends.", "I watched a movie with my friends last weekend.",
+         'By the way, you could say: "Last weekend I watched a movie with my friends."'),
+        ("I didn't went to work today.", "I didn’t go to work today.",
+         "By the way, you could say: \"I didn't go to work today.\""),
+        ("I live in Taipei since 2019.", "I’ve been living in Taipei since 2019.",
+         'By the way, you could say: "I have lived in Taipei since 2019."'),
+        ("I'm looking forward to meet you.", "I’m excited to meet you too!",
+         "By the way, you could say: \"I'm looking forward to meeting you.\""),
+        ("Today is hotter than yesterday.", "Today is hotter than yesterday.", None),  # no error, still echoed
+    ]  # fmt: skip
+    ANSWERS = [
+        # the same turns answered by gemini-3.5-flash-lite / qwen3.8-27b / gpt-oss-20b
+        ("She have two cats.", "Two cats sound like a lot of fun! What are their names?"),
+        ("One of my friend is a doctor.", "That's cool! What kind of doctor is your friend?"),
+        ("I enjoy to swim in the ocean.", "Swimming in the ocean is so refreshing! Do you go to the beach often?"),
+        ("I'm looking forward to see you.", "Sounds great! Looking forward to it too."),
+        ("I have visited Japan last year.", "Sounds fun! What did you enjoy most in Japan?"),
+    ]
+
+    @pytest.mark.parametrize(("learner", "reply", "feedback"), PARROTS)
+    def test_repeating_the_sentence_is_a_parrot(self, learner, reply, feedback):
+        assert "parrot" in score_case(_case(learner, feedback is not None), reply, feedback, 0.3, 1.0).flags
+
+    @pytest.mark.parametrize(("learner", "reply"), ANSWERS)
+    def test_a_real_answer_is_not(self, learner, reply):
+        assert "parrot" not in score_case(_case(learner), reply, GOOD_FEEDBACK, 0.3, 1.0).flags
+
+    def test_echoing_a_correction_that_rewrote_most_words_is_a_parrot(self):
+        # Not recorded: here the correction shares few words with the learner's sentence,
+        # so only comparing with the correction catches the echo.
+        feedback = 'By the way, you could say: "He and I went to the park."'
+        r = score_case(_case("Me and him go to park."), "He and I went to the park.", feedback, 0.3, 1.0)
+        assert "parrot" in r.flags
+
+    def test_a_model_that_parrots_a_third_of_turns_fails_the_gate(self):
+        learner, reply, feedback = self.PARROTS[0]
+        parrots = [score_case(_case(learner), reply, feedback, 0.3, 1.0)] * 4
+        answers = [score_case(_case(a), b, None, 0.3, 1.0) for a, b in self.ANSWERS] * 2
+        m = summarize(parrots + answers)
+        assert m["parrot_rate"] == round(4 / 14, 4)
+        assert any(f.startswith("parrot_rate") for f in check_thresholds(m))
+
+
 class TestSummarize:
     def _results(self):
         return [

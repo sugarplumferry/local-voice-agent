@@ -19,6 +19,12 @@ LEAK_PATTERNS = ("grammar:", "you could say")
 # A spoken reply longer than this is tiring to listen to.
 MAX_SPOKEN_WORDS = 40
 
+# The spoken reply must answer the learner, not hand their sentence back. A reply where
+# less than this share of words is new (not in the learner's sentence or the correction)
+# is a "parrot". Recorded replies (2026-12-07/08): every parrot was <= 0.43 new
+# ("She has two cats." for "She have two cats."), every real answer >= 0.55.
+MIN_NEW_WORD_SHARE = 0.5
+
 # Quality gates. run_eval exits non-zero when any of these fails, so the eval
 # can block a prompt or model change. Tune them after recording a baseline.
 THRESHOLDS = {
@@ -27,6 +33,9 @@ THRESHOLDS = {
     "correction_accuracy": (">=", 0.70),  # detected errors whose correction is actually right
     "format_compliance": (">=", 0.95),  # corrections that follow the exact format
     "leak_rate": ("<=", 0.0),  # replies where correction text leaked into the spoken part
+    # replies that only repeat the learner's sentence or its correction. Added after
+    # gpt-oss-20b did it in 1 of 3 turns and still passed every other gate.
+    "parrot_rate": ("<=", 0.05),
 }
 
 
@@ -58,6 +67,15 @@ def fix_is_correct(correction: str, fix: dict) -> bool:
         if not (any(hits) if fix.get("any") else all(hits)):
             return False
     return not any(b in text for b in banned)
+
+
+def new_word_share(reply: str, learner: str, correction: str | None) -> float | None:
+    """Share of the reply's words that are in neither the learner's sentence nor the correction."""
+    words = normalize(reply).split()
+    if not words:
+        return None
+    known = set(normalize(learner).split()) | set(normalize(correction or "").split())
+    return sum(w not in known for w in words) / len(words)
 
 
 @dataclass
@@ -101,6 +119,9 @@ def score_case(case: dict, reply: str, feedback: str | None, ttft_s: float | Non
             r.flags.append("wrong_fix")
     if any(p in reply.lower() for p in LEAK_PATTERNS):
         r.flags.append("leak")
+    share = new_word_share(reply, r.input, extract_correction(r.feedback) if r.feedback else None)
+    if share is not None and share < MIN_NEW_WORD_SHARE:
+        r.flags.append("parrot")
     if not reply.strip():
         r.flags.append("empty_reply")
     if len(reply.split()) > MAX_SPOKEN_WORDS:
@@ -148,6 +169,7 @@ def summarize(results: list[CaseResult]) -> dict:
         "correction_accuracy": _ratio(sum(r.expected_error and "wrong_fix" not in r.flags for r in with_feedback), tp),
         "format_compliance": _ratio(sum("bad_format" not in r.flags for r in with_feedback), len(with_feedback)),
         "leak_rate": _ratio(sum("leak" in r.flags for r in ok), len(ok)),
+        "parrot_rate": _ratio(sum("parrot" in r.flags for r in ok), len(ok)),
         "empty_reply_rate": _ratio(sum("empty_reply" in r.flags for r in ok), len(ok)),
         "reply_words": {
             "mean": round(statistics.mean(words), 1) if words else None,

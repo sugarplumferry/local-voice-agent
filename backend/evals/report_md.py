@@ -13,6 +13,7 @@ METRIC_LABELS = {
     "correction_accuracy": "Correction accuracy",
     "format_compliance": "Format compliance",
     "leak_rate": "Leak rate (correction spoken aloud)",
+    "parrot_rate": "Parrot rate (reply only repeats the sentence)",
 }
 
 FLAG_HELP = {
@@ -21,6 +22,7 @@ FLAG_HELP = {
     "wrong_fix": "correction is wrong",
     "bad_format": "correction not in the required format",
     "leak": "correction leaked into the spoken reply",
+    "parrot": "reply only repeats the learner's sentence or the correction",
     "too_long": "spoken reply too long",
     "empty_reply": "empty reply",
 }

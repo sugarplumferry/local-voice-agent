@@ -129,7 +129,7 @@ Backend Python and frontend files hot-reload; just save and refresh.
 
 Quality is checked in three layers:
 - **Unit and integration tests** (`backend/tests/`, `frontend/tests/`) run on every push. The integration tests drive the real WebSocket handler and graph, with only Whisper, TTS, the LLM and Redis faked.
-- **Grammar eval** (`backend/evals/run_eval.py`): labelled learner sentences go through the real prompt and model. It reports recall, false-positive rate, correction accuracy and time to first token, and fails below set thresholds. Run it before and after any prompt or model change:
+- **Grammar eval** (`backend/evals/run_eval.py`): labelled learner sentences go through the real prompt and model. It reports recall, false-positive rate, correction accuracy, parrot rate (replies that only repeat the learner's sentence) and time to first token, and fails below set thresholds. Run it before and after any prompt or model change:
   ```powershell
   docker compose run --rm --no-deps backend python -m evals.run_eval                    # local Ollama
   docker compose run --rm --no-deps backend python -m evals.run_eval --provider free    # the Free (auto) chain
