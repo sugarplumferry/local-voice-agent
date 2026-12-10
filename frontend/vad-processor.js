@@ -2,9 +2,10 @@
  * AudioWorklet processor — Voice Activity Detection.
  *
  * Runs in the dedicated audio rendering thread (no main-thread blocking).
- * Posts two message types to the main thread:
- *   { type: "db",        value: number }          — once per analysis window (~20 ms)
- *   { type: "utterance", pcm: ArrayBuffer }        — transferable Float32 PCM when utterance ends
+ * Posts three message types to the main thread:
+ *   { type: "db",           value: number }       — once per analysis window (~20 ms)
+ *   { type: "speech_start" }                      — onset confirmed; an utterance will follow
+ *   { type: "utterance",    pcm: ArrayBuffer }    — transferable Float32 PCM when utterance ends
  *
  * The VU meter and the VAD decision use the SAME number: RMS dB over a ~20 ms
  * window. (Previously the VAD fired on any single 128-sample frame (~2.7 ms)
@@ -79,6 +80,7 @@ class VADProcessor extends AudioWorkletProcessor {
                 if (++this._onset >= ONSET_WINDOWS) {
                     this._hasVoice = true;
                     this._silenceT = null;
+                    this.port.postMessage({ type: "speech_start" });
                 }
             } else if (this._onset > 0) {
                 // Transient that didn't last — discard it
@@ -89,6 +91,16 @@ class VADProcessor extends AudioWorkletProcessor {
 
         // In speech: keep everything, including trailing silence for a natural cut
         frames.forEach(f => this._push(f));
+        if (this._totalSamples >= this._maxSamples) {
+            // Long speech without a pause: send what we have and keep listening.
+            // The page resends it joined with the next part as one turn, so
+            // nothing is lost (dropping the oldest audio here once cut off the
+            // start of a 20 s+ answer).
+            const pcm = this._flush();
+            this.port.postMessage({ type: "utterance", pcm }, [pcm]);
+            this._chunks = []; this._totalSamples = 0;
+            return;
+        }
         if (loud) {
             this._silenceT = null;
         } else if (this._silenceT === null) {
@@ -105,10 +117,6 @@ class VADProcessor extends AudioWorkletProcessor {
     _push(float32) {
         this._chunks.push(float32);
         this._totalSamples += float32.length;
-        // Safety cap — drop oldest chunk on overflow
-        while (this._totalSamples > this._maxSamples && this._chunks.length > 1) {
-            this._totalSamples -= this._chunks.shift().length;
-        }
     }
 
     _flush() {

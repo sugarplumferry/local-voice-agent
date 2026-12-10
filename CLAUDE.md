@@ -54,7 +54,7 @@ docker compose run --rm --no-deps backend python -m evals.latency_bench --label 
 - **Trace review** (`evals/review_traces.py`, logic in `evals/trace_review.py`): a bigger judge model (`JUDGE_CHAIN`) labels real LangSmith turns, flags unclear input (fragment, Whisper mishearing or hallucination, which must not be corrected) and wrong corrections, and writes scores back to the trace. `--calibrate <eval report>` measures how far the judge agrees with the rules. When it flags a real mistake, add the case to `grammar_cases.jsonl`; when it flags a Whisper hallucination, add the phrase to `_HALLUCINATION_PHRASES`.
 - **Latency:** `TurnIO.mark()` records a per-turn `timeline` (seconds since the audio reached the server); it is traced and sent in `done`. `first_audio` is the headline number. The browser's VAD silence window (Silence slider) comes before it and is not included. `evals/latency_bench.py` replays fixed spoken sentences through the real stack: measure before and after any change meant to make it faster. Whisper runs on the GPU (`deploy` in `docker-compose.yml`, CUDA libs in the Dockerfile); Kokoro TTS stays on the CPU because the GPU image measured no faster.
 - Coverage (`backend/.coveragerc`): CI fails below `fail_under`. Use it to find untested risky paths, not to chase 100%: thin HTTP wrappers (`speaches.py`, `ollama.py`) and Whisper model loading are intentionally low.
-- `frontend/` has no build step and no tests; `tools/check_files.py` syntax-checks its JS.
+- `frontend/` has no build step. UI decisions (is this the learner or the agent's echo; does an utterance continue the turn; which server messages are stale) live in `frontend/turn-policy.js`, which has no DOM, so `node --test "frontend/tests/*.test.js"` covers them (CI and `dev.ps1 test`). `vad-processor.js` is tested in a fake worklet scope. Put new decisions there, not in `app.js`.
 
 ## Architecture
 
@@ -115,6 +115,8 @@ When a new binary utterance arrives while a task is still running, ws.py:
 2. cancels the task and awaits it,
 3. starts the new one.
 
+On the client, `EchoGate` (`turn-policy.js`) decides whether mic activity is the learner: while the agent is audible, only a voice `ECHO_MARGIN_DB` above the VAD threshold for `BARGE_IN_MS` cuts it off, and an utterance that began during playback without doing so is dropped as echo. `TurnTracker` makes a pause before the agent speaks a continuation (combined audio resent, same bubbles), and drops messages from the replaced run until `stop_playback`.
+
 Cancelling the task cancels the graph run, and LangGraph cancels the running nodes (both parallel ones included). LLM retry (`_classify_llm_error`) treats `CancelledError` as `hard`, so it is never retried. Keep new awaits cancellation-safe, and never catch `BaseException` in a node without re-raising `CancelledError`.
 
 **Cancelling an asyncio task does not stop work running in a thread.** Whisper runs on a single-worker executor; `transcribe_streaming` sets a `threading.Event` in its `finally` so an abandoned job stops between segments. Without it, each barge-in left a job running and the UI got stuck on "transcribing" behind the backlog. Any new executor-based service needs the same pattern.
@@ -145,6 +147,7 @@ When you are corrected for a mistake, fix it and add a row. A row enforced only 
 | Parallel nodes writing the same field need a reducer | `a538944` (`node_timings`) | LangGraph raises `INVALID_CONCURRENT_GRAPH_UPDATE`; the integration tests run both nodes |
 | No marker text or merged sentences reach the bubble or TTS | `c8f496a`, `5fb43c3` | `ReplyStreamer` is the only splitter; its tests feed every two-chunk split |
 | Cancelled turns leave no work running | `8ed56f2`, `22be9aa` | `test_whisper_stt.py` cancel tests; barge-in tests in `test_ws_protocol.py` |
+| The agent's own voice must not cut it off or become a learner turn | `6b41ebc` (600 ms echo guard), still interrupting itself on 2026-12-08 | `frontend/tests/turn-policy.test.js` (`EchoGate`) |
 | No LLM retry after the first token (the client already showed and maybe spoke it) | `cc2dc67` | `test_ws_protocol.py` mid-stream failure test |
 | Python 3.11+, local venv included (the stream writer needs 3.11 contextvars) | local 3.10 venv | `graph/runtime.py` refuses to import on 3.10 |
 | Prompt/model changes come with before/after eval numbers | — | this file only (judgment call) |

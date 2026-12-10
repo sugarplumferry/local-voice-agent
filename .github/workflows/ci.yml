@@ -68,3 +68,6 @@ jobs:
         # Every tracked file must end with a newline; JS goes through node --check, Python is
         # parsed (the backend job's ruff covers it too). Catches edits cut off mid-write.
         run: python3 tools/check_files.py $(git ls-files)
+
+      - name: Frontend tests (node --test, no dependencies; same as dev.ps1 test)
+        run: node --test "frontend/tests/*.test.js"

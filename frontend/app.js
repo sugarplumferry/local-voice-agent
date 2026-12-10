@@ -33,9 +33,9 @@ const USER_ID = (() => {
 })();
 
 const VU_BARS       = 24;
-const INTERRUPT_TICKS = 8;   // × ~20 ms per VAD window ≈ 160 ms sustained speech
 const SETTINGS_KEY  = "voice_agent_settings";
-const VOLUME_KEY    = "voice_agent_volume";  // 0–100, persisted across sessions
+const VOLUME_KEY    = "voice_agent_volume";   // 0–100, persisted across sessions
+const SILENCE_KEY   = "voice_agent_silence";  // ms, persisted across sessions
 
 // ── Settings ──────────────────────────────────────────────────────────────────
 
@@ -70,12 +70,12 @@ let workletNode        = null;
 let stream             = null;
 let ws                 = null;
 let isListening        = false;
-let exceedCount        = 0;
 let currentThresholdDb = -25;
 let turnPcm            = null;
 let currentSource      = null;
 const audioQueue       = [];
-let _audioInterruptedAt = null;  // set by stopCurrentAudio() to block echo false-positives
+let echoGate           = new EchoGate();    // turn-policy.js: learner or the agent's own echo?
+let turns              = new TurnTracker(); // turn-policy.js: continue or new turn, stale messages
 let _isSpeaking         = false; // edge-debounced voice activity, mirrored to backend
 let _lastVoiceTs        = 0;     // ms — last frame with db > threshold
 const SPEAKING_DECAY_MS = 150;   // silence this long flips _isSpeaking back to false
@@ -100,6 +100,11 @@ let currentVolume = Number.isFinite(_savedVol)
     : 1.0;
 slVolume.value      = Math.round(currentVolume * 100);
 lblVolume.textContent = `${slVolume.value}%`;
+
+// Restore saved Silence (VAD end-of-utterance pause); the range input clamps it.
+const _savedSilence = parseInt(localStorage.getItem(SILENCE_KEY), 10);
+if (Number.isFinite(_savedSilence)) slSilence.value = _savedSilence;
+lblSilence.textContent = `${slSilence.value}ms`;
 
 // ── TypeAnimator ──────────────────────────────────────────────────────────────
 // Streams text into the DOM at ~50 cps / 25 fps.
@@ -222,6 +227,7 @@ _positionMarker();
 
 slSilence.addEventListener("input", () => {
     lblSilence.textContent = `${slSilence.value}ms`;
+    localStorage.setItem(SILENCE_KEY, slSilence.value);
     workletNode?.port.postMessage({ type: "config", silenceDurationMs: Number(slSilence.value) });
 });
 
@@ -306,7 +312,8 @@ function stopRecording() {
     ws = null;
 
     isListening   = false;
-    exceedCount   = 0;
+    echoGate      = new EchoGate();
+    turns         = new TurnTracker();
     activeUserEl  = null;
     activeAgentEl = null;
     turnPcm       = null;
@@ -344,7 +351,6 @@ function connectWS() {
 
 let activeUserEl        = null;
 let activeAgentEl       = null;
-let _transcriptFinalized = false;   // true after "transcript" msg, reset on fresh turn / done
 
 function _sendVoiceState(active) {
     if (ws?.readyState === WebSocket.OPEN) {
@@ -355,73 +361,58 @@ function _sendVoiceState(active) {
 function onWorkletMessage({ data }) {
     if (data.type === "db") {
         updateVu(data.value);
-        if (data.value >= currentThresholdDb) {
-            _lastVoiceTs = Date.now();
-            exceedCount++;
-            if (exceedCount >= INTERRUPT_TICKS && currentSource) stopCurrentAudio();
-            if (!_isSpeaking) { _isSpeaking = true; _sendVoiceState(true); }
-        } else {
-            exceedCount = 0;
-            if (_isSpeaking && Date.now() - _lastVoiceTs > SPEAKING_DECAY_MS) {
-                _isSpeaking = false; _sendVoiceState(false);
-            }
+        const now = Date.now();
+        // The mic also hears the agent. While it is audible only a clearly
+        // louder, sustained voice cuts it off (EchoGate in turn-policy.js).
+        if (echoGate.frame({ db: data.value, thresholdDb: currentThresholdDb, now, playing: !!currentSource })) {
+            console.log("[VAD] barge-in: learner talking over the agent");
+            stopCurrentAudio();
         }
+        if (data.value >= currentThresholdDb) {
+            _lastVoiceTs = now;
+            if (!_isSpeaking) { _isSpeaking = true; _sendVoiceState(true); }
+        } else if (_isSpeaking && now - _lastVoiceTs > SPEAKING_DECAY_MS) {
+            _isSpeaking = false; _sendVoiceState(false);
+        }
+
+    } else if (data.type === "speech_start") {
+        echoGate.speechStart(Date.now());
 
     } else if (data.type === "utterance") {
-        exceedCount = 0;
         const float32 = new Float32Array(data.pcm);
         if (float32.length === 0) return;
-
-        // Discard utterances that fire shortly after an audio interrupt —
-        // the VAD almost certainly triggered on the phone speaker output,
-        // not genuine user speech.  600 ms covers the echo tail + VAD
-        // silence window (174 ms interrupt lag + 300 ms silence timer + buffer).
-        if (_audioInterruptedAt !== null) {
-            const elapsed = Date.now() - _audioInterruptedAt;
-            _audioInterruptedAt = null;
-            if (elapsed < 600) {
-                console.log(`[VAD] utterance discarded — echo guard (${elapsed} ms after interrupt)`);
-                return;
-            }
+        if (echoGate.utterance() === "echo") {
+            console.log("[VAD] utterance dropped: began while the agent was speaking and never got loud enough to barge in");
+            return;
         }
 
-        if (activeUserEl && !_transcriptFinalized) {
-            // Continuing turn — VAD fired again before the backend confirmed the
-            // transcript.  Combine audio and re-send so Whisper gets full context.
+        typer.flush();
+        _resetLive();
+        const kind = turns.utterance();  // always: the tracker must see every utterance it sends
+        if (kind === "continue" && activeUserEl) {
+            // The learner paused and went on before the agent said anything:
+            // same thought, same bubbles. Resend all of it so Whisper gets the
+            // whole sentence; ws.py cancels the run on the first part.
             console.log(`[VAD] continuing turn  +${float32.length} samples  total=${(turnPcm?.length ?? 0) + float32.length}`);
-            typer.flush();
-            _resetLive();
-
             const prev = turnPcm ?? new Float32Array(0);
             const combined = new Float32Array(prev.length + float32.length);
             combined.set(prev);
             combined.set(float32, prev.length);
             turnPcm = combined;
-
             if (activeAgentEl) {
-                // Dim the old response but keep the pointer set.
-                // The transcript case re-activates this same bubble for the new
-                // response, preventing orphaned empty agent bubbles that would
-                // appear if we null'd here and the old task's stale "transcript"
-                // event arrived before the backend could cancel it.
+                // The "transcript" case clears and re-activates this bubble.
                 activeAgentEl.querySelector(".body").classList.remove("cursor");
                 activeAgentEl.classList.add("interrupted");
             }
         } else {
-            // Fresh turn — user spoke after transcript was finalized (agent was
-            // already responding) or this is the very first utterance.
+            // New turn: the first utterance, or the learner spoke after the agent did.
             console.log(`[VAD] fresh turn  ${float32.length} samples`);
-            typer.flush();
-            _resetLive();
-            _transcriptFinalized = false;
-
             if (activeAgentEl) {
                 // Interrupt the in-progress agent response and leave it dimmed
                 activeAgentEl.querySelector(".body").classList.remove("cursor");
                 activeAgentEl.classList.add("interrupted");
                 activeAgentEl = null;
             }
-
             turnPcm      = float32;
             activeUserEl = appendMsg("user", "");
         }
@@ -441,6 +432,10 @@ function onWorkletMessage({ data }) {
 // ── WebSocket messages ────────────────────────────────────────────────────────
 
 function onWSMessage(msg) {
+    if (!turns.accept(msg.type)) {
+        console.log(`[WS ←] ${msg.type} dropped: from the turn that was just replaced`);
+        return;
+    }
     if (msg.type !== "token") console.log(`[WS ←] ${msg.type}`, msg.type === "transcript_update" ? msg.text?.slice(0, 60) : msg.type === "transcript" ? msg.text : msg.type === "error" ? msg.message : "");
     switch (msg.type) {
 
@@ -512,7 +507,6 @@ function onWSMessage(msg) {
             }
 
             _resetLive();
-            _transcriptFinalized = true;
 
             if (!activeAgentEl) {
                 activeAgentEl = appendMsg("agent", "", true);
@@ -567,7 +561,6 @@ function onWSMessage(msg) {
             activeUserEl         = null;
             activeAgentEl        = null;
             turnPcm              = null;
-            _transcriptFinalized = false;
             setStatus(isListening ? "Listening…" : "Ready");
             break;
 
@@ -616,9 +609,6 @@ function stopCurrentAudio() {
     try { currentSource.ctx.close();   } catch {}
     currentSource = null;
     audioQueue.length = 0;
-    // Mark the interrupt time so the next VAD utterance (likely speaker echo)
-    // can be discarded before it reaches the backend.
-    _audioInterruptedAt = Date.now();
 }
 
 // ── Conversation helpers ──────────────────────────────────────────────────────

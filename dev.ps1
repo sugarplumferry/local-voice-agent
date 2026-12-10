@@ -44,6 +44,9 @@ switch ($Command) {
         Write-Host "Checking for truncated files..." -ForegroundColor Cyan
         python tools/check_files.py @(git ls-files)
         if ($LASTEXITCODE -ne 0) { exit 1 }
+        Write-Host "Running frontend tests (node --test)..." -ForegroundColor Cyan
+        node --test "frontend/tests/*.test.js"
+        if ($LASTEXITCODE -ne 0) { exit 1 }
         Write-Host "Running lint + tests in a throwaway backend container..." -ForegroundColor Cyan
         docker compose run --rm --no-deps backend sh -c "pip install -q --disable-pip-version-check -r requirements-test.txt && ruff check . && ruff format --check . && python -m pytest -q --cov --cov-report=term"
     }
