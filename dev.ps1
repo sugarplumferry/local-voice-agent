@@ -2,6 +2,10 @@ param([string]$Command = "help")
 
 $ErrorActionPreference = "Stop"
 
+# Git hooks (tools/githooks): Conventional Commits, eval numbers for prompt/model changes,
+# ruff + unit tests before each commit. Set on every run so a fresh clone gets them.
+if ((git config --get core.hooksPath) -ne "tools/githooks") { git config core.hooksPath tools/githooks }
+
 switch ($Command) {
 
     "up" {
@@ -47,8 +51,12 @@ switch ($Command) {
         Write-Host "Running frontend tests (node --test)..." -ForegroundColor Cyan
         node --test "frontend/tests/*.test.js"
         if ($LASTEXITCODE -ne 0) { exit 1 }
+        Write-Host "Running git hook tests (tools/tests)..." -ForegroundColor Cyan
+        python -m unittest discover -s tools/tests
+        if ($LASTEXITCODE -ne 0) { exit 1 }
         Write-Host "Running lint + tests in a throwaway backend container..." -ForegroundColor Cyan
-        docker compose run --rm --no-deps backend sh -c "pip install -q --disable-pip-version-check -r requirements-test.txt && ruff check . && ruff format --check . && python -m pytest -q --cov --cov-report=term"
+        # .env.example is mounted so test_config_defaults.py can compare it with config.py.
+        docker compose run --rm --no-deps -v "${PWD}/.env.example:/.env.example:ro" backend sh -c "pip install -q --disable-pip-version-check -r requirements-test.txt && ruff check . && ruff format --check . && python -m pytest -q --cov --cov-report=term"
     }
 
     "e2e" {

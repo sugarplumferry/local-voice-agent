@@ -1,0 +1,3 @@
+#!/bin/sh
+# Conventional Commits subject; eval numbers when the prompt or a model changes.
+exec python "$(git rev-parse --show-toplevel)/tools/commit_checks.py" commit-msg "$1"

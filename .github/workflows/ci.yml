@@ -71,3 +71,6 @@ jobs:
 
       - name: Frontend tests (node --test, no dependencies; same as dev.ps1 test)
         run: node --test "frontend/tests/*.test.js"
+
+      - name: Git hook tests (tools/tests; same as dev.ps1 test)
+        run: python3 -m unittest discover -s tools/tests

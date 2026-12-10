@@ -1,0 +1,3 @@
+#!/bin/sh
+# Staged files intact, ruff, unit tests: commits go straight to master, so check before.
+exec python "$(git rev-parse --show-toplevel)/tools/commit_checks.py" pre-commit

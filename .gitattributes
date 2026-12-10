@@ -1,0 +1,2 @@
+# Git hooks run under sh: a CRLF checkout would break the shebang and the "$1" argument.
+tools/githooks/* text eol=lf
