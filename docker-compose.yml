@@ -17,7 +17,8 @@ services:
       start_period: 20s
 
   speaches:
-    # CPU version; swap to :latest-cuda for GPU support
+    # CPU on purpose: Kokoro (82M) measured as fast on the CPU as on :latest-cuda
+    # (fp16, 0.65 s / 1.3 s for 9 / 56 chars on both, 2026-12-08), so no GPU needed.
     image: ghcr.io/speaches-ai/speaches:latest-cpu
     container_name: voice-agent-speaches
     ports:
@@ -73,6 +74,13 @@ services:
     environment:
       - PYTHONDONTWRITEBYTECODE=1
       - PYTHONUNBUFFERED=1
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia   # Whisper on the GPU; needs the NVIDIA driver + Docker GPU support
+              count: all
+              capabilities: [gpu]
 
   frontend:
     image: nginx:alpine

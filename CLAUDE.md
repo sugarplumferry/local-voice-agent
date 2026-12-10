@@ -44,6 +44,7 @@ Three layers, all under `backend/`:
 cd backend; python -m pytest tests/unit/test_llm_node.py -k marker   # one area (local venv with requirements-test.txt)
 docker compose run --rm --no-deps backend python -m evals.run_eval   # eval on local Ollama (needs `docker compose up -d ollama`)
 docker compose run --rm --no-deps backend python -m evals.run_eval --provider groq       # or gemini / mistral / cerebras / free; keys from .env
+docker compose run --rm --no-deps backend python -m evals.latency_bench --label x --compare evals/reports/latency_y.json   # latency A/B (stack up)
 ```
 
 - `conftest.py` sets env vars **before** importing `main` (`config.settings` is built at import) and forces LangSmith tracing off.
@@ -51,7 +52,7 @@ docker compose run --rm --no-deps backend python -m evals.run_eval --provider gr
 - Fake control inputs: `FakeSTT` treats the audio bytes as the transcript (`b"<silence>"`, `b"<error>"`, `b"slow:<text>"`, `b"a|b"` for segments); a `ScriptedLLM` reply can contain `<pause>` (1 s stop mid-stream); `FakeTTS` takes `<slow-tts>` and `<tts-fail>`.
 - **Eval** (`evals/run_eval.py`, scoring rules in `evals/scoring.py`): `THRESHOLDS` are the quality gates (exit code 1 on failure). Reports go to `evals/reports/` (gitignored) with `prompt_sha` / `dataset_sha` so runs are comparable. Cloud runs are throttled (`--rpm`) and wait out 429s: a rate limit says nothing about quality. `--provider free` evaluates the production chain.
 - **Trace review** (`evals/review_traces.py`, logic in `evals/trace_review.py`): a bigger judge model (`JUDGE_CHAIN`) labels real LangSmith turns, flags unclear input (fragment, Whisper mishearing or hallucination, which must not be corrected) and wrong corrections, and writes scores back to the trace. `--calibrate <eval report>` measures how far the judge agrees with the rules. When it flags a real mistake, add the case to `grammar_cases.jsonl`; when it flags a Whisper hallucination, add the phrase to `_HALLUCINATION_PHRASES`.
-- **Latency:** `TurnIO.mark()` records a per-turn `timeline` (seconds since the audio reached the server); it is traced and sent in `done`. `first_audio` is the headline number. The browser's VAD silence window (Silence slider) comes before it and is not included.
+- **Latency:** `TurnIO.mark()` records a per-turn `timeline` (seconds since the audio reached the server); it is traced and sent in `done`. `first_audio` is the headline number. The browser's VAD silence window (Silence slider) comes before it and is not included. `evals/latency_bench.py` replays fixed spoken sentences through the real stack: measure before and after any change meant to make it faster. Whisper runs on the GPU (`deploy` in `docker-compose.yml`, CUDA libs in the Dockerfile); Kokoro TTS stays on the CPU because the GPU image measured no faster.
 - Coverage (`backend/.coveragerc`): CI fails below `fail_under`. Use it to find untested risky paths, not to chase 100%: thin HTTP wrappers (`speaches.py`, `ollama.py`) and Whisper model loading are intentionally low.
 - `frontend/` has no build step and no tests; `tools/check_files.py` syntax-checks its JS.
 
@@ -72,7 +73,7 @@ load_context ──► llm_response ──┐   (parallel)
 
 1. **`transcribe_node`** streams Whisper segments as `transcript_update`. If the frontend reports `voice_state.active=true`, it waits (`runtime.wait_user_silent`) until the user pauses, then sends `transcript`. An empty transcript (silence, filtered hallucination) routes to END without an LLM call. If `current_input` is already set (text-in mode: Studio, `/chat`), it does nothing.
 2. **`load_context_node`**: recent and keyword-relevant history from Redis, plus the user's long-term facts.
-3. **`llm_response_node`** streams the reply through `ReplyStreamer` (`graph/reply_stream.py`): it sends `token` messages, puts each finished sentence on `TurnIO.sentences`, and at the end sends `feedback`. Its `finally` always puts `None` on the queue, so `tts_node` cannot hang when the LLM fails.
+3. **`llm_response_node`** streams the reply through `ReplyStreamer` (`graph/reply_stream.py`): it sends `token` messages, puts each finished sentence on `TurnIO.sentences` (the first one cut at its first clause of 3+ words, so the first audio is short), and at the end sends `feedback`. Its `finally` always puts `None` on the queue, so `tts_node` cannot hang when the LLM fails.
 4. **`tts_node`** runs **in parallel** with the LLM node. It turns queued sentences into `audio` messages (base64 WAV) in order, so speech starts while the model is still writing. A failed sentence is skipped.
 5. **`save_turn_node`**: saves the turn to Redis, then starts fact extraction (`graph/facts.py`) as a fire-and-forget task.
 

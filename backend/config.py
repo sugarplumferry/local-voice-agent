@@ -14,8 +14,8 @@ class Settings(BaseSettings):
 
     # faster-whisper — runs directly inside the backend container
     whisper_model: str = "small"
-    whisper_device: str = "cpu"
-    whisper_compute_type: str = "int8"
+    whisper_device: str = "auto"  # GPU when the container has one, else CPU
+    whisper_compute_type: str = "auto"  # float16-class on GPU, int8 on CPU
     whisper_language: str = "en"
 
     redis_url: str = "redis://redis:6379"
@@ -24,7 +24,9 @@ class Settings(BaseSettings):
     # Chain entries: "provider" or "provider:model" (limits are per model, so a
     # second model of the same provider adds quota). Each *_API_KEY may hold
     # several comma-separated keys. Providers without a key are skipped.
-    llm_free_chain: str = "gemini,groq,groq:qwen/qwen3.8-27b"  # order = eval quality, best first
+    # Groq first for speed (eval 2026-12-08: TTFT p50 0.52 s vs Gemini 3.9 s, all gates pass);
+    # Gemini scored a little higher on corrections, so it is the first fallback.
+    llm_free_chain: str = "groq,gemini,groq:qwen/qwen3.8-27b"
     # Judge for evals/review_traces.py. A bigger model than the one that answered,
     # so it is not grading its own homework; same "provider[:model]" format.
     judge_chain: str = "groq:openai/gpt-oss-120b,gemini"

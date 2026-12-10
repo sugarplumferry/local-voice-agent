@@ -5,13 +5,14 @@ the LLM is still writing.
 What these protect:
   - No part of the GRAMMAR: marker or the correction ever reaches the chat
     bubble or TTS, however the stream is chunked.
-  - Sentences go to TTS as soon as they are complete.
+  - Sentences go to TTS as soon as they are complete; the first one is cut at
+    its first clause, so the first audio is short and fast to synthesize.
   - Nothing the model wrote before the marker is lost.
 """
 
 import pytest
 
-from graph.reply_stream import GRAMMAR_MARKER, ReplyStreamer, pop_sentences
+from graph.reply_stream import GRAMMAR_MARKER, ReplyStreamer, pop_first_clause, pop_sentences
 
 CORRECTION = 'By the way, you could say: "I went to school."'
 
@@ -56,6 +57,23 @@ class TestPopSentences:
         assert pop_sentences(buf) == (sentences, rest)
 
 
+class TestPopFirstClause:
+    @pytest.mark.parametrize(
+        ("buf", "clause", "rest"),
+        [
+            ("That sounds exhausting, did you rest?", "That sounds exhausting,", "did you rest?"),
+            ("That sounds exhausting; did", "That sounds exhausting;", "did"),
+            ("Oh no, long day?", "", "Oh no, long day?"),  # too short to sound right on its own
+            ("That sounds exhausting,", "", "That sounds exhausting,"),  # the next word may be a number: 1,000
+            ("It costs 1,000 dollars, right?", "It costs 1,000 dollars,", "right?"),
+            ("Nice! So tell me, what happened?", "", "Nice! So tell me, what happened?"),  # sentence ends first
+            ("No comma here at all", "", "No comma here at all"),
+        ],
+    )
+    def test_split(self, buf, clause, rest):
+        assert pop_first_clause(buf) == (clause, rest)
+
+
 # ─── ReplyStreamer ───────────────────────────────────────────────────────────
 
 
@@ -66,6 +84,20 @@ class TestReplyWithoutCorrection:
 
         assert shown == "Sounds fun. What did you learn? Tell me more"
         assert spoken == ["Sounds fun.", "What did you learn?", "Tell me more"]
+
+    @pytest.mark.parametrize("chunks", every_split("That sounds exhausting, did you rest? Tell me, was it fun?"))
+    def test_only_the_first_sentence_is_cut_at_a_clause(self, chunks):
+        shown, spoken = run(chunks)
+
+        assert shown == "That sounds exhausting, did you rest? Tell me, was it fun?"
+        assert spoken == ["That sounds exhausting,", "did you rest?", "Tell me, was it fun?"]
+
+    def test_first_clause_is_released_before_the_sentence_ends(self):
+        r = ReplyStreamer()
+
+        _, sentences = r.feed("That sounds exhausting, did you get any rest at")
+
+        assert sentences == ["That sounds exhausting,"]
 
     def test_first_sentence_is_released_before_the_stream_ends(self):
         r = ReplyStreamer()
@@ -92,6 +124,13 @@ class TestReplyWithCorrection:
 
         assert shown == self.REPLY
         assert spoken == ["Nice!", "What did you study?"]
+
+    @pytest.mark.parametrize("chunks", every_split(f"That is great, keep going\nGRAMMAR: {CORRECTION}"))
+    def test_first_clause_split_never_leaks_the_correction(self, chunks):
+        shown, spoken = run(chunks)
+
+        assert shown == "That is great, keep going"
+        assert spoken == ["That is great,", "keep going"]
 
     def test_unpunctuated_reply_before_marker_is_spoken_without_waiting_for_finish(self):
         r = ReplyStreamer()
