@@ -1,289 +1,160 @@
-# Local Voice Agent — English Speaking Practice
+# Local Voice Agent: English Speaking Practice
 
-A fully **local**, real-time voice-based English practice system.  
-Speak → get an instant AI reply + grammar correction → hear it spoken back.  
-Everything runs on your own machine: no cloud API, no data leaving your network.
+A real-time voice partner for practising spoken English. You talk, it answers out loud within a couple of seconds, and if your sentence had a grammar mistake it shows a short correction next to the reply.
 
----
+By default everything runs on your own machine in Docker: Whisper for speech-to-text, Ollama for the language model, Kokoro for the voice, Redis for memory. Each piece can also be switched to a cloud provider from the settings panel.
+
 ## Demo
+
 https://github.com/user-attachments/assets/5a32b240-d3aa-424b-89f1-78f3c4b69aec
 
+## What it does
 
+- **Hands-free conversation.** Voice activity detection runs in the browser. Speak, pause, and your turn is sent. No push-to-talk.
+- **Fast replies.** Your words appear while you speak. The reply streams token by token, and the first sentence is spoken while the model is still writing the rest. Typical time from the end of your turn to the first audio is about 2 s (GPU Whisper, measured with `evals/latency_bench.py`).
+- **Grammar correction that stays out of the way.** The model adds a one-line correction to the same reply. It appears in its own green bubble and is never read aloud. Fragments and speech-recognition errors are not "corrected".
+- **Interrupt at any time.** Start talking while the agent speaks and it stops at once. Its own voice coming back through your speakers does not count as you.
+- **Memory.** Within a session it remembers the recent turns plus older ones relevant to what you just said. Across sessions it remembers facts about you (name, job, goals, level, recurring mistakes).
+- **Choose your providers.** Speech-to-text: local Whisper or OpenAI. Voice: local Kokoro or OpenAI. Language model: local Ollama, OpenAI, Groq, or **Free (auto)**, which uses free-tier Groq / Gemini / Mistral / Cerebras keys from `.env` and moves on to the next one when a provider hits its rate limit.
+- **Works on a phone** through an ngrok HTTPS tunnel.
 
+## Quick start
 
+You need Docker Desktop and about 8 GB of free RAM (16 GB is more comfortable). Whisper is set up to use an NVIDIA GPU; see [Running without a GPU](#running-without-an-nvidia-gpu) if you don't have one.
 
-## Features
-
-- **Voice Activity Detection** — AudioWorklet-based VAD with draggable threshold marker on the VU meter
-- **Streaming transcription** — faster-whisper segments appear progressively as you speak
-- **Conversational AI** — llama3.1:8b via Ollama responds naturally in real time (streaming tokens)
-- **Provider switching** — runtime swap between local (Ollama / Whisper / Kokoro) and OpenAI / Groq via the ⚙ settings modal; API keys stored in localStorage
-- **Grammar feedback** — the same LLM reply carries a one-sentence friendly correction after a `GRAMMAR:` marker; it is shown in its own bubble and never spoken
-- **Sentence-level TTS** — Kokoro-82M starts speaking each sentence as soon as it's generated, overlapping with the LLM still writing the next one
-- **Barge-in** — speaking over the agent cancels the LLM stream, drains the TTS queue, and tells the browser to drop any audio still playing
-- **Smart conversation memory** — stores up to 50 turns in Redis; retrieves the last 4 turns + up to 3 topically relevant older turns on each request
-- **Long-term user memory** — names, jobs, goals, English level etc. are auto-extracted after each turn and replayed across sessions (`USER_ID` persisted in localStorage)
-- **Volume control** — bottom-bar slider applies a `GainNode` to TTS playback live; setting persisted in localStorage
-- **Mobile access** — ngrok + nginx WebSocket proxy lets your phone connect over HTTPS
-- **LangGraph pipeline** — full observability via LangSmith tracing
-
----
-
-## Architecture
-
-```
-Phone / Browser
-      │  wss://
-      ▼
-  nginx :3000
-      │  /ws  proxy
-      ▼
-FastAPI WebSocket /ws   (one LangGraph run per utterance)
-      │
-  transcribe_node ── faster-whisper (streams segments) ──(silence)──► end
-      │
-  load_context_node ── Redis (recent + relevant history, learner facts)
-      │
-      ├──► llm_response_node ── Ollama / OpenAI / Groq (streaming tokens;
-      │         │                reply + optional "GRAMMAR:" correction)
-      │         │ each finished sentence
-      │         ▼
-      └──► tts_node ── Speaches / Kokoro-82M (runs in parallel, speaks
-                │      each sentence while the LLM is still writing)
-                ▼
-  save_turn_node ── Redis (history) + background fact extraction
-```
-
-Nodes stream their messages (transcript, tokens, feedback, audio) straight to the browser, so a LangSmith trace shows the whole turn — STT, LLM and every TTS call — under one run.
-
-**Services (all Docker):**
-
-| Service | Image | Role |
-|---|---|---|
-| `ollama` | `ollama/ollama` | LLM inference (llama3.1:8b) |
-| `speaches` | `ghcr.io/speaches-ai/speaches:latest-cpu` | TTS (Kokoro-82M) |
-| `redis` | `redis:7-alpine` | Conversation memory |
-| `backend` | local build | FastAPI + LangGraph + faster-whisper |
-| `frontend` | `nginx:alpine` | Static files + WebSocket proxy |
-
----
-
-## Prerequisites
-
-- **Docker Desktop** (Windows / Mac / Linux)
-- **8 GB RAM** minimum (16 GB recommended for smooth LLM inference)
-- *(optional)* Nvidia GPU + `nvidia-container-toolkit` for faster inference
-
----
-
-## Quick Start
-
-### 1. Clone & configure
-
-```bash
-git clone https://github.com/YOUR_USERNAME/local-voice-agent.git
+```powershell
+git clone https://github.com/sugarplumferry/local-voice-agent.git
 cd local-voice-agent
-cp .env.example .env
-# Edit .env — only LANGCHAIN_API_KEY needs changing (optional)
+copy .env.example .env          # cp on macOS / Linux
+.\dev.ps1 up                    # or: docker compose up -d
+docker exec voice-agent-ollama ollama pull llama3.1:8b   # first time only, ~4.7 GB
 ```
 
-### 2. Start all services
+Open http://localhost:3000, click the microphone and start talking. The Whisper model (~240 MB for `small`) downloads on the first turn.
 
-```bash
-# Windows
-dev.bat up
+To skip the local LLM, set `GROQ_API_KEY` and/or `GEMINI_API_KEY` in `.env` (both have free tiers with no card), run `.\dev.ps1 restart`, and pick **Free (auto)** under ⚙ Settings.
 
-# Mac / Linux
-docker compose up -d
-```
+### Running without an NVIDIA GPU
 
-### 3. Pull the Ollama model (first time only, ~4.7 GB)
+Delete the `deploy:` block under `backend` in `docker-compose.yml`. Whisper then runs on the CPU (about 1.8 s per turn for `small` instead of 0.3 s). Use `WHISPER_MODEL=base` or `tiny` if that is too slow.
 
-```bash
-docker exec voice-agent-ollama ollama pull llama3.1:8b
-```
+## Using it
 
-### 4. Open the app
-
-```
-http://localhost:3000
-```
-
-Click the microphone button and start speaking. The Whisper model downloads automatically on the first request (~240 MB for `small`).
-
----
-
-## Phone Access (ngrok)
-
-Mobile browsers require HTTPS for microphone access. ngrok provides a free HTTPS tunnel.
-
-```bash
-# Install ngrok (Windows)
-winget install ngrok
-ngrok config add-authtoken YOUR_NGROK_TOKEN   # free at ngrok.com
-
-# Start everything + tunnel in one command
-dev.bat phone
-```
-
-Copy the `https://` URL from the ngrok window and open it on your phone.
-
-```bash
-dev.bat phone-stop   # stop tunnel + containers
-```
-
----
-
-## Dev Scripts (`dev.bat` / `dev.ps1`)
-
-| Command | Description |
+| Control | What it does |
 |---|---|
-| `dev.bat up` | Start all containers |
-| `dev.bat down` | Stop all containers |
-| `dev.bat phone` | Start containers + ngrok tunnel |
-| `dev.bat phone-stop` | Stop ngrok + containers |
-| `dev.bat ngrok` | Start ngrok only (containers already running) |
-| `dev.bat ngrok-stop` | Kill ngrok |
-| `dev.bat rebuild` | Rebuild backend image (after `requirements.txt` changes) |
-| `dev.bat restart` | Restart backend (after `.env` changes) |
-| `dev.bat frontend` | Recreate frontend container (after `nginx.conf` changes) |
-| `dev.bat logs` | Follow backend logs |
-| `dev.bat studio` | Start LangGraph Studio |
-| `dev.bat ps` | Show container status |
+| 🎙 | Start / stop listening |
+| VU meter | Live mic level. Drag the red marker to set how loud counts as speech. |
+| Silence slider | How long a pause ends your turn (300–1000 ms). Short is faster; longer lets you think mid-sentence. |
+| Volume slider | Agent voice volume |
+| ⚙ | Providers, API keys, model and voice |
 
----
+Blue bubbles on the right are you, dark bubbles on the left are the agent, and green-bordered bubbles are grammar corrections.
+
+API keys you type in ⚙ Settings are kept in your browser's localStorage and sent with each session. The server does not store them. Only the Free (auto) keys live on the server, in `.env`.
+
+### On your phone
+
+Mobile browsers only allow the microphone over HTTPS:
+
+```powershell
+winget install ngrok
+ngrok config add-authtoken <your token>   # free at ngrok.com
+.\dev.ps1 phone                           # containers + tunnel; open the https:// URL it prints
+.\dev.ps1 phone-stop
+```
+
+> **The tunnel has no login.** Anyone with the URL can use your machine's model and your Free (auto) keys. Stop it when you are done. Without the tunnel, every port is bound to 127.0.0.1.
 
 ## Configuration (`.env`)
 
-| Variable | Default | Description |
+`.env.example` documents every setting. The ones you are most likely to change:
+
+| Variable | Default | |
 |---|---|---|
-| `OLLAMA_MODEL` | `llama3.1:8b` | Any model available in Ollama |
+| `OLLAMA_MODEL` | `llama3.1:8b` | Any model you have pulled into Ollama |
+| `LLM_FREE_CHAIN` | `groq,gemini,groq:qwen/qwen3.8-27b` | Order for Free (auto). `provider` or `provider:model`. Providers without a key are skipped; add `local` to end with Ollama. |
+| `GROQ_API_KEY`, `GEMINI_API_KEY`, `MISTRAL_API_KEY`, `CEREBRAS_API_KEY` | empty | Keys for Free (auto); comma-separate several |
 | `WHISPER_MODEL` | `small` | `tiny` / `base` / `small` / `medium` / `large-v3-turbo` |
-| `WHISPER_LANGUAGE` | `en` | Skip auto-detection; set to your language code |
-| `TTS_MODEL` | `speaches-ai/Kokoro-82M-v1.0-ONNX-fp16` | Kokoro voice model |
-| `TTS_VOICE` | `af_heart` | Voice ID (see Speaches docs) |
-| `LANGCHAIN_API_KEY` | *(empty)* | Optional — enables LangSmith tracing |
+| `WHISPER_LANGUAGE` | `en` | Fixing the language skips auto-detection |
+| `TTS_VOICE` | `af_heart` | Kokoro voice ID |
+| `LANGCHAIN_API_KEY` | empty | Turns on LangSmith tracing |
 
----
+Run `.\dev.ps1 restart` after editing `.env`.
 
-## UI Controls
+## How it works
 
-| Control | Description |
+```
+Browser (mic + VAD) ──wss──► nginx :3000 ──/ws──► FastAPI   one LangGraph run per utterance
+
+  transcribe ──(nothing said)──► end
+      │
+  load_context        Redis: recent + relevant turns, facts about the learner
+      │
+      ├──► llm_response   streams the reply; cuts it into sentences;
+      │         │         holds back the "GRAMMAR:" correction
+      │         ▼ sentences
+      └──► tts            speaks each sentence while the LLM is still writing
+                │
+  save_turn           Redis history + background fact extraction
+```
+
+| Container | Role |
 |---|---|
-| 🎙 button | Start / stop listening |
-| ⚙ button | Open settings modal — choose STT / TTS / LLM provider, paste OpenAI / Groq keys, pick model & voice |
-| VU meter | Live microphone level; **drag the red marker** to set VAD threshold |
-| Silence slider | How long silence must last before the utterance is sent (300–1000 ms) |
-| Volume slider | TTS playback volume (0–100%); applies live to the currently-playing sentence |
+| `ollama` | Local LLM |
+| `speaches` | Kokoro-82M text-to-speech (CPU) |
+| `redis` | Conversation history and learner facts |
+| `backend` | FastAPI + LangGraph + faster-whisper (GPU) |
+| `frontend` | nginx: static files and the WebSocket proxy |
 
-**Bubble colours:**
-- Blue (right) — your speech
-- Dark (left) — agent reply
-- Green border (left) — grammar correction
+Memory details:
+- **Per session:** up to 50 turns, kept 7 days. Each reply sees the last 4 turns plus up to 3 older ones that share keywords with what you said. Reloading the page starts a new session.
+- **Per user:** up to 30 facts, kept 90 days, under an ID stored in your browser. Clear the site's storage to start fresh.
 
----
+## Development
 
-## Conversation Memory
+Day-to-day commands go through `.\dev.ps1 <command>` (`dev.bat` wraps it):
 
-### Short-term (per session)
+| Command | |
+|---|---|
+| `up` / `down` / `ps` / `logs` | Start, stop, status, follow backend logs |
+| `restart` | After `.env` changes |
+| `rebuild` | After `backend/requirements.txt` or the Dockerfile changes |
+| `frontend` | After `frontend/nginx.conf` changes |
+| `test` | Everything CI runs: file check, ruff, Python and JS tests with coverage. The stack doesn't need to be running. |
+| `studio` | LangGraph Studio on :2024 (text in, tokens and correction out) |
+| `review` | An LLM judge scores the last 24 h of real conversations in LangSmith |
+| `phone` / `ngrok` (+ `-stop`) | Tunnel for mobile |
 
-- Up to **50 turns** stored per session in Redis (TTL: 7 days)
-- Each request uses: last 4 turns (always) + up to 3 older turns selected by **keyword relevance** to the current utterance
-- `SESSION_ID` is tied to the browser tab — **refresh = new session**
+Backend Python and frontend files hot-reload; just save and refresh.
 
-### Long-term (per user, across sessions)
+Quality is checked in three layers:
+- **Unit and integration tests** (`backend/tests/`, `frontend/tests/`) run on every push. The integration tests drive the real WebSocket handler and graph, with only Whisper, TTS, the LLM and Redis faked.
+- **Grammar eval** (`backend/evals/run_eval.py`): labelled learner sentences go through the real prompt and model. It reports recall, false-positive rate, correction accuracy and time to first token, and fails below set thresholds. Run it before and after any prompt or model change:
+  ```powershell
+  docker compose run --rm --no-deps backend python -m evals.run_eval                    # local Ollama
+  docker compose run --rm --no-deps backend python -m evals.run_eval --provider free    # the Free (auto) chain
+  ```
+- **Latency benchmark** (`backend/evals/latency_bench.py`): replays fixed spoken sentences through the running stack and reports time to first audio.
 
-- After every turn the backend fires a best-effort background LLM call that asks for **stable facts** about the learner — name, job, location, goals, English level, recurring mistakes — and writes any new ones to Redis under `user:<USER_ID>:facts`
-- `USER_ID` is generated once and persisted in `localStorage`, so facts survive refreshes, new sessions, and even browser restarts (until storage is cleared)
-- Up to **30 facts** per user, TTL **90 days**, duplicates skipped (case-insensitive)
-- On every utterance the facts are loaded and injected into the LLM system prompt as `What I remember about this learner across sessions: …`
-- To wipe long-term memory: clear the site's localStorage, or `DEL user:<id>:facts` in Redis
+[CLAUDE.md](CLAUDE.md) has the architecture notes, the WebSocket protocol pointers, the testing conventions and the rules each past bug produced.
 
----
-
-## LangSmith Tracing (optional)
-
-1. Sign up at [smith.langchain.com](https://smith.langchain.com/) (free)
-2. Add your API key to `.env`
-3. Restart: `dev.bat restart`
-4. Every conversation turn appears as one `voice_turn` run: transcription, context loading, the LLM call, each TTS sentence and the memory write, with timings. Raw audio is never uploaded.
-
----
-
-## LangGraph Studio (optional)
-
-Visualise and debug the pipeline interactively:
-
-```bash
-dev.bat studio
-# Then open: https://smith.langchain.com/studio/?baseUrl=http://localhost:2024
-```
-
-Studio runs the graph in text-in mode: give `current_input`, `session_id` and `user_id`. There is no microphone or speaker there, so STT and TTS are skipped; the reply tokens and the grammar correction still stream live.
-
----
-
-## GPU Support
-
-Switch Speaches to the CUDA image in `docker-compose.yml`:
-
-```yaml
-speaches:
-  image: ghcr.io/speaches-ai/speaches:latest-cuda
-```
-
-For Ollama GPU passthrough, add under the `ollama` service:
-
-```yaml
-    deploy:
-      resources:
-        reservations:
-          devices:
-            - driver: nvidia
-              count: all
-              capabilities: [gpu]
-```
-
----
-
-## Project Structure
+## Project layout
 
 ```
-local-voice-agent/
-├── backend/
-│   ├── graph/
-│   │   ├── nodes.py          # LangGraph nodes (transcribe, load context, LLM, TTS, save turn)
-│   │   ├── pipeline.py       # Graph definition & routing
-│   │   ├── state.py          # AgentState TypedDict
-│   │   ├── runtime.py        # TurnIO: per-turn audio and services (the run context)
-│   │   ├── reply_stream.py   # Hides the GRAMMAR: correction, cuts sentences for TTS
-│   │   ├── facts.py          # Long-term learner facts (extract + dedup)
-│   │   └── llm_router.py     # Free-tier provider fallback chain
-│   ├── routers/
-│   │   ├── ws.py             # WebSocket endpoint: runs the graph, handles barge-in
-│   │   └── chat.py           # POST /chat: same graph, text in, SSE out
-│   ├── services/
-│   │   ├── redis_memory.py   # Conversation history (recency + keyword retrieval)
-│   │   ├── speaches.py       # TTS client
-│   │   └── whisper_stt.py    # faster-whisper STT service
-│   ├── config.py             # Pydantic settings
-│   ├── main.py               # FastAPI app
-│   ├── langgraph.json        # LangGraph Studio config
-│   └── requirements.txt
-├── frontend/
-│   ├── app.js                # WebSocket + AudioWorklet + VAD + audio queue
-│   ├── vad-processor.js      # AudioWorklet processor (runs in audio thread)
-│   ├── audio-buffer.js       # WAV encoder utilities
-│   ├── index.html
-│   ├── style.css
-│   └── nginx.conf            # Static files + /ws proxy
-├── docker-compose.yml
-├── .env.example
-├── dev.ps1                   # PowerShell dev scripts
-└── dev.bat                   # Wrapper for dev.ps1
+backend/
+  graph/        pipeline.py (the graph), nodes.py (prompt + nodes), reply_stream.py (sentence cutting,
+                GRAMMAR marker), llm_router.py (Free (auto) fallback), facts.py, runtime.py, state.py
+  routers/      ws.py (voice WebSocket, barge-in), chat.py (POST /chat, text in / SSE out), speak, transcribe, health
+  services/     whisper_stt.py, speaches.py, openai_stt.py, openai_tts.py, ollama.py, redis_memory.py
+  evals/        grammar eval, latency bench, LangSmith trace review
+  tests/        unit/ and integration/
+frontend/
+  app.js        UI, WebSocket, audio playback
+  turn-policy.js  echo vs. learner, turn continuation, stale messages (no DOM, unit-tested)
+  vad-processor.js, audio-buffer.js, index.html, style.css, nginx.conf
+tools/check_files.py   catches truncated files (hook + CI)
+dev.ps1, dev.bat, docker-compose.yml, .env.example
 ```
-
----
 
 ## License
 
