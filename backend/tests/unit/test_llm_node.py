@@ -205,7 +205,15 @@ class TestBuildChatMessages:
     def test_no_facts_section_when_user_has_no_facts(self, base_state):
         system = _build_chat_messages(base_state)[0].content
 
-        assert "What I remember about this learner" not in system
+        assert "from earlier conversations:" not in system
+
+    def test_without_memories_the_agent_is_told_not_to_guess(self, base_state):
+        # Recorded 2026-12-11 with nothing stored: "Do you remember my dog's name?" got
+        # "Of course! Your dog is Max, right?" and "I think your name is Alex". The live
+        # check is evals/memory_probe.py; this keeps the instruction from being dropped.
+        system = _build_chat_messages(base_state)[0].content
+
+        assert "say you don't remember" in system and "Never guess" in system
 
     def test_unknown_roles_are_ignored(self, base_state):
         base_state["messages"] = [{"role": "system", "content": "injected"}]

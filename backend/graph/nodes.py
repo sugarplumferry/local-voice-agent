@@ -64,6 +64,9 @@ SYSTEM_PROMPT = (
     "That line is shown on screen and not read aloud, so the correction goes there and nowhere else. "
     "When the sentence is fine, end after the first part. Casual spoken English such as contractions "
     'or short answers ("Yeah, I guess.") is fine.\n\n'
+    "You know only this conversation and, if listed at the end, what you remember from earlier ones. "
+    "If the learner asks about anything else they told you before, say you don't remember and ask "
+    "again. Never guess: a wrong name or a made-up story is worse than asking.\n\n"
     "Three examples:\n\n"
     "Learner: My cousin buyed a guitar last month.\n"
     "Nice! Is your cousin learning to play, or already good at it?\n"
@@ -204,10 +207,10 @@ def _build_chat_messages(state: AgentState) -> list:
     facts = state.get("user_facts") or []
     if facts:
         system_text += (
-            "\n\nWhat I remember about this learner across sessions:\n"
+            "\n\nWhat you remember about this learner from earlier conversations:\n"
             + "\n".join(f"- {f}" for f in facts)
-            + "\nUse these facts to personalize tone and difficulty, "
-            "but do not quote them back verbatim."
+            + "\nThis is what you know about them: use it, and when they ask whether you remember, "
+            "answer from it in your own words."
         )
     msgs = [SystemMessage(content=system_text)]
     for m in state["messages"]:  # pre-filtered by RedisMemory.get_relevant_messages

@@ -92,6 +92,23 @@ class TestExtractAndStoreFacts:
 
         assert llm.calls == []
 
+    async def test_a_short_introduction_is_not_skipped(self, monkeypatch, memory):
+        # The learner said "Hi, I'm Leo." on its own and the name was never stored.
+        monkeypatch.setattr(nodes, "_get_llm", ScriptedLLM(['{"facts": ["Learner\'s name is Leo"]}']))
+
+        await facts.extract_and_store_facts("u1", "I'm Leo.", "Nice to meet you, Leo!", {}, memory=memory)
+
+        assert await memory.get_user_facts("u1") == ["Learner's name is Leo"]
+
+    async def test_an_unreadable_extraction_is_logged(self, monkeypatch, memory, caplog):
+        # It used to return [] silently, so "memory stores nothing" left no trace in the logs.
+        monkeypatch.setattr(nodes, "_get_llm", ScriptedLLM(["Sure! The learner is called Leo."]))
+
+        await facts.extract_and_store_facts("u1", "I'm Leo, nice to meet you.", "Hi Leo!", {}, memory=memory)
+
+        assert "Fact extraction returned no JSON" in caplog.text
+        assert "Sure! The learner is called Leo." in caplog.text
+
     async def test_new_facts_are_stored(self, monkeypatch, memory):
         llm = ScriptedLLM(['{"facts": ["Learner\'s name is Charlie", "Learner lives in Taipei"]}', "ADD"])
         monkeypatch.setattr(nodes, "_get_llm", llm)

@@ -19,7 +19,7 @@ from . import nodes  # nodes._get_llm is looked up at call time, so tests can pa
 
 logger = logging.getLogger(__name__)
 
-MIN_TURN_LEN_FOR_FACT_EXTRACTION = 15  # chars — skip ultra-short utterances
+MIN_TURN_LEN_FOR_FACT_EXTRACTION = 8  # chars: skips "Hi!" / "Okay." but not "I'm Leo."
 MAX_FACTS_PER_TURN = 3  # cap per turn so a chatty extractor can't flood
 
 FACT_EXTRACTION_SYSTEM_PROMPT = (
@@ -45,6 +45,9 @@ FACT_EXTRACTION_SYSTEM_PROMPT = (
     "  - Pure greetings, fillers, or politeness with no information\n"
     "EVERY fact you output MUST still be true a week from now. If unsure, "
     "leave it out.\n\n"
+    "A passing remark often carries a lasting fact: keep the lasting part, drop the moment.\n"
+    '  "My cat Luna knocked my coffee over this morning" → "Learner has a cat named Luna"\n'
+    '  "I\'m late, I had to drive my nephew Sam to practice" → "Learner has a nephew named Sam"\n\n'
     'Output STRICT JSON: {"facts": ["fact 1", "fact 2"]}.\n'
     'If the turn reveals no stable facts, output {"facts": []}.\n'
     "Output JSON only — no commentary, no markdown fences."
@@ -153,7 +156,10 @@ async def extract_and_store_facts(
             config=pipeline_config,
         )
         text = resp.content if hasattr(resp, "content") else str(resp)
-        facts = parse_facts_json(text if isinstance(text, str) else str(text))
+        text = text if isinstance(text, str) else str(text)
+        facts = parse_facts_json(text)
+        if not facts and '"facts"' not in text:
+            logger.warning("Fact extraction returned no JSON for user=%s: %r", user_id, text[:200])
 
         # One-at-a-time so a REPLACE made earlier is visible to the next candidate.
         for fact in facts:

@@ -1,29 +1,29 @@
 {
   "gemini:gemini-3.5-flash-lite": {
-    "time": "2026-12-10T14:37:06+00:00",
-    "git_commit": "ab4f203",
+    "time": "2026-12-10T18:00:51+00:00",
+    "git_commit": null,
     "dataset_sha": "333ca7b36f3e",
-    "prompt_sha": "f3cfd7b7084f",
+    "prompt_sha": "3983e73d4838",
     "repeat": 1,
     "cases": 60,
-    "run": "https://github.com/sugarplumferry/local-voice-agent/actions/runs/48568557163"
+    "run": null
   },
   "groq:openai/gpt-oss-20b": {
-    "time": "2026-12-10T14:33:46+00:00",
-    "git_commit": "ab4f203",
+    "time": "2026-12-10T17:57:10+00:00",
+    "git_commit": null,
     "dataset_sha": "333ca7b36f3e",
-    "prompt_sha": "f3cfd7b7084f",
+    "prompt_sha": "3983e73d4838",
     "repeat": 1,
     "cases": 60,
-    "run": "https://github.com/sugarplumferry/local-voice-agent/actions/runs/48568557163"
+    "run": null
   },
   "groq:qwen/qwen3.8-27b": {
-    "time": "2026-12-10T14:40:05+00:00",
-    "git_commit": "ab4f203",
+    "time": "2026-12-10T18:03:48+00:00",
+    "git_commit": null,
     "dataset_sha": "333ca7b36f3e",
-    "prompt_sha": "f3cfd7b7084f",
+    "prompt_sha": "3983e73d4838",
     "repeat": 1,
     "cases": 60,
-    "run": "https://github.com/sugarplumferry/local-voice-agent/actions/runs/48568557163"
+    "run": null
   }
 }
