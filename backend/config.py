@@ -5,7 +5,7 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
     ollama_base_url: str = "http://ollama:11434"
-    ollama_model: str = "qwen3:8b"
+    ollama_model: str = "llama3.1:8b"
 
     # Speaches — TTS only
     speaches_base_url: str = "http://speaches:8000"
@@ -23,7 +23,8 @@ class Settings(BaseSettings):
     # Free-tier cloud LLMs, used when the browser picks "Free (auto)".
     # Chain entries: "provider" or "provider:model" (limits are per model, so a
     # second model of the same provider adds quota). Each *_API_KEY may hold
-    # several comma-separated keys. Providers without a key are skipped.
+    # several comma-separated keys, but keys from one account share its limits
+    # and add no quota. Providers without a key are skipped.
     # Groq first for speed (eval 2026-12-08: TTFT p50 0.52 s vs Gemini 3.9 s, all gates pass);
     # Gemini scored a little higher on corrections, so it is the first fallback.
     llm_free_chain: str = "groq,gemini,groq:qwen/qwen3.8-27b"
