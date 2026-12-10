@@ -49,13 +49,15 @@ def _classify_llm_error(exc: BaseException) -> str:
 # Used when the caller passes no TurnIO.memory (LangGraph Studio).
 _memory = RedisMemory()
 
+# Built from GRAMMAR_MARKER so the prompt always asks for what ReplyStreamer splits on.
+_MARKER = GRAMMAR_MARKER.strip()  # "GRAMMAR:"
 SYSTEM_PROMPT = (
     "You are a friendly English speaking practice partner. "
     "Respond naturally and keep sentences short and conversational.\n\n"
     "If the user's message contains a clear grammar error, append a correction "
     "at the very end of your reply on a new line formatted EXACTLY as:\n"
-    'GRAMMAR: By the way, you could say: "<corrected version>"\n'
-    "If there are no grammar errors, do not include a GRAMMAR line."
+    f'{_MARKER} By the way, you could say: "<corrected version>"\n'
+    f"If there are no grammar errors, do not include a {_MARKER.rstrip(':')} line."
 )
 
 
