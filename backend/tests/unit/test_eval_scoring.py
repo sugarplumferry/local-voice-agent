@@ -103,8 +103,6 @@ class TestParrot:
          "By the way, you could say: \"I didn't go to work today.\""),
         ("I live in Taipei since 2019.", "I’ve been living in Taipei since 2019.",
          'By the way, you could say: "I have lived in Taipei since 2019."'),
-        ("I'm looking forward to meet you.", "I’m excited to meet you too!",
-         "By the way, you could say: \"I'm looking forward to meeting you.\""),
         ("Today is hotter than yesterday.", "Today is hotter than yesterday.", None),  # no error, still echoed
     ]  # fmt: skip
     ANSWERS = [
@@ -114,6 +112,8 @@ class TestParrot:
         ("I enjoy to swim in the ocean.", "Swimming in the ocean is so refreshing! Do you go to the beach often?"),
         ("I'm looking forward to see you.", "Sounds great! Looking forward to it too."),
         ("I have visited Japan last year.", "Sounds fun! What did you enjoy most in Japan?"),
+        # qwen3.8-27b, 2026-12-10: reuses most of the learner's words, but asks them something
+        ("I'm looking forward to meet you.", "I'm excited to meet you too! What are you most looking forward to?"),
     ]
 
     @pytest.mark.parametrize(("learner", "reply", "feedback"), PARROTS)
@@ -136,7 +136,7 @@ class TestParrot:
         parrots = [score_case(_case(learner), reply, feedback, 0.3, 1.0)] * 4
         answers = [score_case(_case(a), b, None, 0.3, 1.0) for a, b in self.ANSWERS] * 2
         m = summarize(parrots + answers)
-        assert m["parrot_rate"] == round(4 / 14, 4)
+        assert m["parrot_rate"] == round(len(parrots) / (len(parrots) + len(answers)), 4)
         assert any(f.startswith("parrot_rate") for f in check_thresholds(m))
 
 

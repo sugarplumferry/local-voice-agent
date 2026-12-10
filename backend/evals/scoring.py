@@ -19,10 +19,12 @@ LEAK_PATTERNS = ("grammar:", "you could say")
 # A spoken reply longer than this is tiring to listen to.
 MAX_SPOKEN_WORDS = 40
 
-# The spoken reply must answer the learner, not hand their sentence back. A reply where
-# less than this share of words is new (not in the learner's sentence or the correction)
-# is a "parrot". Recorded replies (2026-12-07/08): every parrot was <= 0.43 new
-# ("She has two cats." for "She have two cats."), every real answer >= 0.55.
+# The spoken reply must answer the learner, not hand their sentence back. A reply that
+# asks nothing and where less than this share of words is new (not in the learner's
+# sentence or the correction) is a "parrot". Recorded replies (2026-12-07..10): every
+# parrot was <= 0.43 new ("She has two cats." for "She have two cats."), every answer
+# without a question >= 0.55. A question carries the talk on even when it reuses the
+# learner's words: "I'm excited to meet you too! What are you most looking forward to?"
 MIN_NEW_WORD_SHARE = 0.5
 
 # Quality gates. run_eval exits non-zero when any of these fails, so the eval
@@ -120,7 +122,7 @@ def score_case(case: dict, reply: str, feedback: str | None, ttft_s: float | Non
     if any(p in reply.lower() for p in LEAK_PATTERNS):
         r.flags.append("leak")
     share = new_word_share(reply, r.input, extract_correction(r.feedback) if r.feedback else None)
-    if share is not None and share < MIN_NEW_WORD_SHARE:
+    if share is not None and share < MIN_NEW_WORD_SHARE and "?" not in reply:
         r.flags.append("parrot")
     if not reply.strip():
         r.flags.append("empty_reply")
