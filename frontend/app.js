@@ -578,8 +578,21 @@ function enqueueAudio(b64wav) {
     if (!currentSource) _playNextInQueue();
 }
 
+let _holdTimer = null;
+
 function _playNextInQueue() {
+    clearTimeout(_holdTimer);
     if (audioQueue.length === 0) return;
+    const next = turns.nextClip(echoGate.learnerTalking());
+    if (next === "cut") {
+        console.log("[VAD] barge-in: learner started talking between the agent's sentences");
+        audioQueue.length = 0;
+        return;
+    }
+    if (next === "wait") {
+        _holdTimer = setTimeout(_playNextInQueue, 100);
+        return;
+    }
     playBase64Audio(audioQueue.shift());
 }
 
@@ -602,6 +615,7 @@ async function playBase64Audio(b64wav) {
     currentSource = { source: src, ctx, gain };
     src.onended = () => { ctx.close(); currentSource = null; _playNextInQueue(); };
     src.start();
+    turns.played();
 }
 
 function stopCurrentAudio() {

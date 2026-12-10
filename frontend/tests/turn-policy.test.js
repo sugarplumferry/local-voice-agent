@@ -151,3 +151,41 @@ test("a reply still running when the learner's utterance arrives stays dropped u
     turns.utterance();
     assert.deepEqual(serverSays(turns, "audio", "stop_playback", "transcript", "audio"), [false, true, true, true]);
 });
+
+// ── Learner talks between the agent's sentences ──────────────────────────────
+
+test("speech that starts while the agent is silent is the learner talking, until the utterance closes", () => {
+    const gate = new EchoGate();
+    gate.speechStart(1000);
+    assert.equal(gate.learnerTalking(), true);
+    gate.utterance();
+    assert.equal(gate.learnerTalking(), false);
+});
+
+test("speech that starts while the agent is audible is not counted: it may be its echo", () => {
+    const gate = new EchoGate();
+    gate.frame({ db: -30, thresholdDb: THRESHOLD, now: 1000, playing: true });
+    gate.speechStart(1100);
+    assert.equal(gate.learnerTalking(), false);
+});
+
+test("the learner talking between the agent's sentences cuts the rest of the reply", () => {
+    // Recorded: the learner began in a 1 s gap; the agent's next sentence started
+    // 0.74 s into their sentence and played over them until the server cancelled.
+    const turns = new TurnTracker();
+    turns.utterance();
+    serverSays(turns, "transcript", "audio");
+    turns.played();
+    assert.equal(turns.nextClip(false), "play");
+    assert.equal(turns.nextClip(true), "cut");
+    assert.deepEqual(serverSays(turns, "audio"), [false], "the rest of the reply is dropped");
+});
+
+test("before the agent has said anything, a learner who goes on makes it wait, not cut", () => {
+    // The paused-sentence case: their utterance resends the whole sentence as the same turn.
+    const turns = new TurnTracker();
+    turns.utterance();
+    serverSays(turns, "transcript", "audio");
+    assert.equal(turns.nextClip(true), "wait");
+    assert.equal(turns.nextClip(false), "play");
+});

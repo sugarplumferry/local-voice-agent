@@ -40,6 +40,13 @@ class EchoGate {
     /** The VAD decided speech started (worklet "speech_start"). */
     speechStart(now) {
         this._startedAudible = this._audible(now);
+        this._inSpeech       = true;
+    }
+
+    /** The learner is talking now: the VAD heard speech start while the agent was
+     *  silent (so not its echo), and the utterance has not closed yet. */
+    learnerTalking() {
+        return this._inSpeech && !this._startedAudible;
     }
 
     /** The VAD closed an utterance: "send" it, or drop it as the agent's own
@@ -57,6 +64,7 @@ class EchoGate {
         this._strongSince    = null;
         this._bargedIn       = false;
         this._startedAudible = false;
+        this._inSpeech       = false;
     }
 }
 
@@ -66,6 +74,27 @@ class TurnTracker {
         this._audible = false;  // the agent has started speaking in this turn
         this._stale   = false;  // the server may still stream the turn we replaced
         this._muted   = false;  // the learner cut the agent off; its reply is still arriving
+        this._played  = false;  // a clip of this turn has started playing
+    }
+
+    /** A clip of the agent's reply started playing. */
+    played() {
+        this._played = true;
+    }
+
+    /** May the next queued clip start? EchoGate only cuts the agent off while it
+     *  is audible, so a learner who starts talking in the gap between two of its
+     *  sentences was talked over by the next one (recorded: 3 of 7 barge-ins).
+     *   "play" — nobody is talking.
+     *   "wait" — the learner is talking and the agent has not said anything yet
+     *            this turn: they paused and went on, and their utterance will
+     *            resend the whole sentence (see utterance()).
+     *   "cut"  — the agent was mid-reply: a barge-in; the rest of it is dropped. */
+    nextClip(learnerTalking) {
+        if (!learnerTalking) return "play";
+        if (!this._played) return "wait";
+        this.bargeIn();
+        return "cut";
     }
 
     /** The learner talked over the agent and the browser stopped it (EchoGate).
@@ -86,6 +115,7 @@ class TurnTracker {
         const kind = this._open && !this._audible ? "continue" : "fresh";
         this._stale   = this._open;  // ws.py cancels the running turn and answers stop_playback
         this._muted   = false;
+        this._played  = false;
         this._open    = true;
         this._audible = false;
         return kind;
