@@ -51,6 +51,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--concurrency", type=int, help="parallel calls (default: 1 local, 2 cloud)")
     p.add_argument("--rpm", type=float, help="max requests per minute (default: none local, 20 cloud, 60 free)")
     p.add_argument("--only", help="comma-separated id prefixes, e.g. 'tense,ok'")
+    p.add_argument(
+        "--split",
+        choices=["dev", "holdout", "all"],
+        default="all",
+        help="tune a prompt on dev; look at holdout only once at the end, or it stops measuring "
+        "anything you did not tune for",
+    )
     p.add_argument("--out", type=Path, help="report path (default: evals/reports/<time>_<model>.json)")
     p.add_argument(
         "--record",
@@ -61,8 +68,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return p.parse_args(argv)
 
 
-def load_cases(only: str | None) -> list[dict]:
+def load_cases(only: str | None, split: str = "all") -> list[dict]:
     cases = [json.loads(line) for line in CASES_FILE.read_text(encoding="utf-8").splitlines() if line.strip()]
+    if split != "all":
+        cases = [c for c in cases if c["split"] == split]
     if only:
         prefixes = tuple(p.strip() for p in only.split(","))
         cases = [c for c in cases if c["id"].startswith(prefixes)]
@@ -112,8 +121,8 @@ async def main(args: argparse.Namespace) -> int:
     # settings is built at import time, so the local model override must be set first.
     if args.provider == "local" and args.model:
         os.environ["OLLAMA_MODEL"] = args.model
-    if args.record and args.only:
-        sys.exit("--record needs the full dataset: drop --only")
+    if args.record and (args.only or args.split != "all"):
+        sys.exit("--record needs the full dataset: drop --only / --split")
 
     from config import settings
 
@@ -160,7 +169,7 @@ async def run_target(args: argparse.Namespace, provider: str, model: str, out: P
             sys.exit(f"{env} is not set")
         configurable = {"llm_provider": provider, f"{provider}_api_key": key, "llm_model": model}
 
-    cases = load_cases(args.only) * args.repeat
+    cases = load_cases(args.only, args.split) * args.repeat
     concurrency = args.concurrency or (1 if provider == "local" else 2)
     rpm = args.rpm or (None if provider == "local" else 20)
     sem = asyncio.Semaphore(concurrency)
@@ -223,6 +232,7 @@ async def run_target(args: argparse.Namespace, provider: str, model: str, out: P
             "provider": provider,
             "model": model,
             "repeat": args.repeat,
+            "split": args.split,
             "git_commit": git_commit(),
             "dataset_sha": sha(CASES_FILE.read_text(encoding="utf-8")),
             "prompt_sha": sha(SYSTEM_PROMPT),

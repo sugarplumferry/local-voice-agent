@@ -215,6 +215,16 @@ class TestDataset:
         assert sum(c["error"] for c in cases) >= 20
         assert sum(not c["error"] for c in cases) >= 15
 
+    def test_holdout_is_a_real_sample(self, cases):
+        # Prompts are tuned on dev; holdout says whether the gain carries over to
+        # sentences nobody tuned for, so it needs both classes and most error types.
+        assert {c["split"] for c in cases} == {"dev", "holdout"}
+        holdout = [c for c in cases if c["split"] == "holdout"]
+        assert len(holdout) >= len(cases) // 4
+        assert any(c["error"] for c in holdout) and any(not c["error"] for c in holdout)
+        types = {c["type"] for c in cases if sum(d["type"] == c["type"] for d in cases) >= 3}
+        assert types <= {c["type"] for c in holdout}
+
 
 class TestMarkdownReport:
     def _report(self, results, passed):

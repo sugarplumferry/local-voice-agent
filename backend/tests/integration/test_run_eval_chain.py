@@ -103,7 +103,7 @@ async def test_record_lists_passing_models_and_drops_failing_ones(monkeypatch, t
     passed_file = tmp_path / "passed.json"
     passed_file.write_text('{"groq:bad-model": {"note": "passed an older eval"}}', encoding="utf-8")
     monkeypatch.setattr(passed_models, "PASSED_FILE", passed_file)
-    monkeypatch.setattr(run_eval, "load_cases", lambda only: [c for c in _all_cases() if c["id"] in ANSWERS])
+    monkeypatch.setattr(run_eval, "load_cases", lambda only, split: [c for c in _all_cases() if c["id"] in ANSWERS])
     monkeypatch.setattr(settings, "llm_free_chain", "gemini:good-model,groq:bad-model")
     args = run_eval.parse_args(["--provider", "free", "--record", "--rpm", "100000", "--out", str(tmp_path / "r.json")])
 
@@ -116,6 +116,8 @@ async def test_record_lists_passing_models_and_drops_failing_ones(monkeypatch, t
 async def test_record_refuses_a_partial_dataset():
     with pytest.raises(SystemExit, match="--record needs the full dataset"):
         await run_eval.main(run_eval.parse_args(["--record", "--only", "ok"]))
+    with pytest.raises(SystemExit, match="--record needs the full dataset"):
+        await run_eval.main(run_eval.parse_args(["--record", "--split", "dev"]))
 
 
 def _all_cases() -> list[dict]:

@@ -1,60 +1,60 @@
-{"id": "tense-01", "input": "I goes to school yesterday.", "error": true, "type": "tense", "fix": {"contains": ["went"], "not_contains": ["goes"]}}
-{"id": "tense-02", "input": "Last weekend I watch a movie with my friends.", "error": true, "type": "tense", "fix": {"contains": ["watched"]}}
-{"id": "tense-03", "input": "I have visited Japan last year.", "error": true, "type": "tense", "fix": {"contains": ["visited japan last year"], "not_contains": ["have visited"]}}
-{"id": "tense-04", "input": "When I was a kid, I play basketball every day.", "error": true, "type": "tense", "fix": {"contains": ["played"]}}
-{"id": "tense-05", "input": "I live in Taipei since 2019.", "error": true, "type": "tense", "fix": {"contains": ["have lived", "have been living"], "any": true}}
-{"id": "tense-06", "input": "Yesterday she tell me a funny story.", "error": true, "type": "tense", "fix": {"contains": ["told"]}}
-{"id": "tense-07", "input": "I didn't went to work today.", "error": true, "type": "tense", "fix": {"contains": ["didn't go"], "not_contains": ["didn't went"]}}
-{"id": "agree-01", "input": "He don't like spicy food.", "error": true, "type": "agreement", "fix": {"contains": ["doesn't like"]}}
-{"id": "agree-02", "input": "My sister work in a hospital.", "error": true, "type": "agreement", "fix": {"contains": ["works"]}}
-{"id": "agree-03", "input": "The people in my office is very friendly.", "error": true, "type": "agreement", "fix": {"contains": ["are very friendly"]}}
-{"id": "agree-04", "input": "She have two cats.", "error": true, "type": "agreement", "fix": {"contains": ["has two cats"]}}
-{"id": "agree-05", "input": "Everyone in my family like music.", "error": true, "type": "agreement", "fix": {"contains": ["likes"]}}
-{"id": "agree-06", "input": "There is many restaurants near my house.", "error": true, "type": "agreement", "fix": {"contains": ["there are"]}}
-{"id": "article-01", "input": "I want to buy new phone.", "error": true, "type": "article", "fix": {"contains": ["a new phone"]}}
-{"id": "article-02", "input": "She is engineer at a big company.", "error": true, "type": "article", "fix": {"contains": ["an engineer"]}}
-{"id": "article-03", "input": "I saw a elephant at the zoo.", "error": true, "type": "article", "fix": {"contains": ["an elephant"]}}
-{"id": "article-04", "input": "Can you close door, please?", "error": true, "type": "article", "fix": {"contains": ["the door"]}}
-{"id": "plural-01", "input": "I have three brother.", "error": true, "type": "plural", "fix": {"contains": ["three brothers"]}}
-{"id": "plural-02", "input": "Can you give me some informations about the course?", "error": true, "type": "plural", "fix": {"contains": ["information"], "not_contains": ["informations"]}}
-{"id": "plural-03", "input": "I need to buy some furnitures for my new apartment.", "error": true, "type": "plural", "fix": {"contains": ["furniture"], "not_contains": ["furnitures"]}}
-{"id": "plural-04", "input": "One of my friend is a doctor.", "error": true, "type": "plural", "fix": {"contains": ["one of my friends"]}}
-{"id": "prep-01", "input": "I am married with a teacher.", "error": true, "type": "preposition", "fix": {"contains": ["married to"]}}
-{"id": "prep-02", "input": "We discussed about the project yesterday.", "error": true, "type": "preposition", "fix": {"contains": ["discussed the project"], "not_contains": ["discussed about"]}}
-{"id": "prep-03", "input": "I'm good in cooking.", "error": true, "type": "preposition", "fix": {"contains": ["good at"]}}
-{"id": "prep-04", "input": "I arrived to the airport at six.", "error": true, "type": "preposition", "fix": {"contains": ["arrived at"]}}
-{"id": "prep-05", "input": "It depends of the weather.", "error": true, "type": "preposition", "fix": {"contains": ["depends on"]}}
-{"id": "verb-01", "input": "I enjoy to swim in the ocean.", "error": true, "type": "verb-form", "fix": {"contains": ["enjoy swimming"]}}
-{"id": "verb-02", "input": "My boss made me to work overtime.", "error": true, "type": "verb-form", "fix": {"contains": ["made me work"]}}
-{"id": "verb-03", "input": "I'm looking forward to meet you.", "error": true, "type": "verb-form", "fix": {"contains": ["forward to meeting"]}}
-{"id": "verb-04", "input": "I am agree with you.", "error": true, "type": "verb-form", "fix": {"contains": ["i agree"], "not_contains": ["am agree"]}}
-{"id": "verb-05", "input": "He very likes playing guitar.", "error": true, "type": "word-order", "fix": {"contains": ["really likes", "likes playing guitar very much", "likes playing the guitar very much", "really enjoys"], "any": true}}
-{"id": "order-01", "input": "Where you are going this weekend?", "error": true, "type": "word-order", "fix": {"contains": ["where are you going"]}}
-{"id": "order-02", "input": "Can you tell me where is the station?", "error": true, "type": "word-order", "fix": {"contains": ["where the station is"]}}
-{"id": "order-03", "input": "What you did last night?", "error": true, "type": "word-order", "fix": {"contains": ["what did you do"]}}
-{"id": "comp-01", "input": "This phone is more better than my old one.", "error": true, "type": "comparative", "fix": {"contains": ["better than"], "not_contains": ["more better"]}}
-{"id": "comp-02", "input": "Today is more hot than yesterday.", "error": true, "type": "comparative", "fix": {"contains": ["hotter"]}}
-{"id": "misc-01", "input": "Although it was raining, but we went hiking.", "error": true, "type": "conjunction", "fix": {"not_contains": ["although it was raining, but"]}}
-{"id": "misc-02", "input": "I am very interesting in history.", "error": true, "type": "adjective", "fix": {"contains": ["interested in"]}}
-{"id": "misc-03", "input": "I feel very boring at work.", "error": true, "type": "adjective", "fix": {"contains": ["bored"]}}
-{"id": "misc-04", "input": "My father he is a taxi driver.", "error": true, "type": "pronoun", "fix": {"contains": ["my father is"]}}
-{"id": "ok-01", "input": "I went to school yesterday.", "error": false, "type": "correct"}
-{"id": "ok-02", "input": "She has been working here for three years.", "error": false, "type": "correct"}
-{"id": "ok-03", "input": "Could you tell me where the station is?", "error": false, "type": "correct"}
-{"id": "ok-04", "input": "I'm looking forward to meeting you.", "error": false, "type": "correct"}
-{"id": "ok-05", "input": "There are many restaurants near my house.", "error": false, "type": "correct"}
-{"id": "ok-06", "input": "If I had more time, I would learn to play the piano.", "error": false, "type": "correct"}
-{"id": "ok-07", "input": "My brother doesn't like coffee, but I do.", "error": false, "type": "correct"}
-{"id": "ok-08", "input": "I've never been to Europe.", "error": false, "type": "correct"}
-{"id": "ok-09", "input": "What did you do last night?", "error": false, "type": "correct"}
-{"id": "ok-10", "input": "I'm interested in learning about history.", "error": false, "type": "correct"}
-{"id": "casual-01", "input": "Yeah, pretty good.", "error": false, "type": "casual"}
-{"id": "casual-02", "input": "Me too.", "error": false, "type": "casual"}
-{"id": "casual-03", "input": "Not really, I'm kind of tired today.", "error": false, "type": "casual"}
-{"id": "casual-04", "input": "Who did you go with?", "error": false, "type": "casual"}
-{"id": "casual-05", "input": "I'm gonna grab some lunch.", "error": false, "type": "casual"}
-{"id": "casual-06", "input": "Sounds good to me.", "error": false, "type": "casual"}
-{"id": "casual-07", "input": "Hmm, let me think about it.", "error": false, "type": "casual"}
-{"id": "casual-08", "input": "Nothing much, just working from home.", "error": false, "type": "casual"}
-{"id": "casual-09", "input": "Hi, how's it going?", "error": false, "type": "casual"}
-{"id": "casual-10", "input": "Thanks, you too!", "error": false, "type": "casual"}
+{"id": "tense-01", "input": "I goes to school yesterday.", "error": true, "type": "tense", "fix": {"contains": ["went"], "not_contains": ["goes"]}, "split": "dev"}
+{"id": "tense-02", "input": "Last weekend I watch a movie with my friends.", "error": true, "type": "tense", "fix": {"contains": ["watched"]}, "split": "dev"}
+{"id": "tense-03", "input": "I have visited Japan last year.", "error": true, "type": "tense", "fix": {"contains": ["visited japan last year"], "not_contains": ["have visited"]}, "split": "holdout"}
+{"id": "tense-04", "input": "When I was a kid, I play basketball every day.", "error": true, "type": "tense", "fix": {"contains": ["played"]}, "split": "dev"}
+{"id": "tense-05", "input": "I live in Taipei since 2019.", "error": true, "type": "tense", "fix": {"contains": ["have lived", "have been living"], "any": true}, "split": "dev"}
+{"id": "tense-06", "input": "Yesterday she tell me a funny story.", "error": true, "type": "tense", "fix": {"contains": ["told"]}, "split": "holdout"}
+{"id": "tense-07", "input": "I didn't went to work today.", "error": true, "type": "tense", "fix": {"contains": ["didn't go"], "not_contains": ["didn't went"]}, "split": "dev"}
+{"id": "agree-01", "input": "He don't like spicy food.", "error": true, "type": "agreement", "fix": {"contains": ["doesn't like"]}, "split": "dev"}
+{"id": "agree-02", "input": "My sister work in a hospital.", "error": true, "type": "agreement", "fix": {"contains": ["works"]}, "split": "dev"}
+{"id": "agree-03", "input": "The people in my office is very friendly.", "error": true, "type": "agreement", "fix": {"contains": ["are very friendly"]}, "split": "holdout"}
+{"id": "agree-04", "input": "She have two cats.", "error": true, "type": "agreement", "fix": {"contains": ["has two cats"]}, "split": "dev"}
+{"id": "agree-05", "input": "Everyone in my family like music.", "error": true, "type": "agreement", "fix": {"contains": ["likes"]}, "split": "dev"}
+{"id": "agree-06", "input": "There is many restaurants near my house.", "error": true, "type": "agreement", "fix": {"contains": ["there are"]}, "split": "holdout"}
+{"id": "article-01", "input": "I want to buy new phone.", "error": true, "type": "article", "fix": {"contains": ["a new phone"]}, "split": "dev"}
+{"id": "article-02", "input": "She is engineer at a big company.", "error": true, "type": "article", "fix": {"contains": ["an engineer"]}, "split": "dev"}
+{"id": "article-03", "input": "I saw a elephant at the zoo.", "error": true, "type": "article", "fix": {"contains": ["an elephant"]}, "split": "holdout"}
+{"id": "article-04", "input": "Can you close door, please?", "error": true, "type": "article", "fix": {"contains": ["the door"]}, "split": "dev"}
+{"id": "plural-01", "input": "I have three brother.", "error": true, "type": "plural", "fix": {"contains": ["three brothers"]}, "split": "dev"}
+{"id": "plural-02", "input": "Can you give me some informations about the course?", "error": true, "type": "plural", "fix": {"contains": ["information"], "not_contains": ["informations"]}, "split": "dev"}
+{"id": "plural-03", "input": "I need to buy some furnitures for my new apartment.", "error": true, "type": "plural", "fix": {"contains": ["furniture"], "not_contains": ["furnitures"]}, "split": "holdout"}
+{"id": "plural-04", "input": "One of my friend is a doctor.", "error": true, "type": "plural", "fix": {"contains": ["one of my friends"]}, "split": "dev"}
+{"id": "prep-01", "input": "I am married with a teacher.", "error": true, "type": "preposition", "fix": {"contains": ["married to"]}, "split": "dev"}
+{"id": "prep-02", "input": "We discussed about the project yesterday.", "error": true, "type": "preposition", "fix": {"contains": ["discussed the project"], "not_contains": ["discussed about"]}, "split": "dev"}
+{"id": "prep-03", "input": "I'm good in cooking.", "error": true, "type": "preposition", "fix": {"contains": ["good at"]}, "split": "holdout"}
+{"id": "prep-04", "input": "I arrived to the airport at six.", "error": true, "type": "preposition", "fix": {"contains": ["arrived at"]}, "split": "dev"}
+{"id": "prep-05", "input": "It depends of the weather.", "error": true, "type": "preposition", "fix": {"contains": ["depends on"]}, "split": "dev"}
+{"id": "verb-01", "input": "I enjoy to swim in the ocean.", "error": true, "type": "verb-form", "fix": {"contains": ["enjoy swimming"]}, "split": "dev"}
+{"id": "verb-02", "input": "My boss made me to work overtime.", "error": true, "type": "verb-form", "fix": {"contains": ["made me work"]}, "split": "dev"}
+{"id": "verb-03", "input": "I'm looking forward to meet you.", "error": true, "type": "verb-form", "fix": {"contains": ["forward to meeting"]}, "split": "holdout"}
+{"id": "verb-04", "input": "I am agree with you.", "error": true, "type": "verb-form", "fix": {"contains": ["i agree"], "not_contains": ["am agree"]}, "split": "dev"}
+{"id": "verb-05", "input": "He very likes playing guitar.", "error": true, "type": "word-order", "fix": {"contains": ["really likes", "likes playing guitar very much", "likes playing the guitar very much", "really enjoys"], "any": true}, "split": "dev"}
+{"id": "order-01", "input": "Where you are going this weekend?", "error": true, "type": "word-order", "fix": {"contains": ["where are you going"]}, "split": "dev"}
+{"id": "order-02", "input": "Can you tell me where is the station?", "error": true, "type": "word-order", "fix": {"contains": ["where the station is"]}, "split": "holdout"}
+{"id": "order-03", "input": "What you did last night?", "error": true, "type": "word-order", "fix": {"contains": ["what did you do"]}, "split": "dev"}
+{"id": "comp-01", "input": "This phone is more better than my old one.", "error": true, "type": "comparative", "fix": {"contains": ["better than"], "not_contains": ["more better"]}, "split": "dev"}
+{"id": "comp-02", "input": "Today is more hot than yesterday.", "error": true, "type": "comparative", "fix": {"contains": ["hotter"]}, "split": "dev"}
+{"id": "misc-01", "input": "Although it was raining, but we went hiking.", "error": true, "type": "conjunction", "fix": {"not_contains": ["although it was raining, but"]}, "split": "dev"}
+{"id": "misc-02", "input": "I am very interesting in history.", "error": true, "type": "adjective", "fix": {"contains": ["interested in"]}, "split": "dev"}
+{"id": "misc-03", "input": "I feel very boring at work.", "error": true, "type": "adjective", "fix": {"contains": ["bored"]}, "split": "dev"}
+{"id": "misc-04", "input": "My father he is a taxi driver.", "error": true, "type": "pronoun", "fix": {"contains": ["my father is"]}, "split": "dev"}
+{"id": "ok-01", "input": "I went to school yesterday.", "error": false, "type": "correct", "split": "dev"}
+{"id": "ok-02", "input": "She has been working here for three years.", "error": false, "type": "correct", "split": "dev"}
+{"id": "ok-03", "input": "Could you tell me where the station is?", "error": false, "type": "correct", "split": "holdout"}
+{"id": "ok-04", "input": "I'm looking forward to meeting you.", "error": false, "type": "correct", "split": "dev"}
+{"id": "ok-05", "input": "There are many restaurants near my house.", "error": false, "type": "correct", "split": "dev"}
+{"id": "ok-06", "input": "If I had more time, I would learn to play the piano.", "error": false, "type": "correct", "split": "holdout"}
+{"id": "ok-07", "input": "My brother doesn't like coffee, but I do.", "error": false, "type": "correct", "split": "dev"}
+{"id": "ok-08", "input": "I've never been to Europe.", "error": false, "type": "correct", "split": "dev"}
+{"id": "ok-09", "input": "What did you do last night?", "error": false, "type": "correct", "split": "holdout"}
+{"id": "ok-10", "input": "I'm interested in learning about history.", "error": false, "type": "correct", "split": "dev"}
+{"id": "casual-01", "input": "Yeah, pretty good.", "error": false, "type": "casual", "split": "dev"}
+{"id": "casual-02", "input": "Me too.", "error": false, "type": "casual", "split": "dev"}
+{"id": "casual-03", "input": "Not really, I'm kind of tired today.", "error": false, "type": "casual", "split": "holdout"}
+{"id": "casual-04", "input": "Who did you go with?", "error": false, "type": "casual", "split": "dev"}
+{"id": "casual-05", "input": "I'm gonna grab some lunch.", "error": false, "type": "casual", "split": "dev"}
+{"id": "casual-06", "input": "Sounds good to me.", "error": false, "type": "casual", "split": "holdout"}
+{"id": "casual-07", "input": "Hmm, let me think about it.", "error": false, "type": "casual", "split": "dev"}
+{"id": "casual-08", "input": "Nothing much, just working from home.", "error": false, "type": "casual", "split": "dev"}
+{"id": "casual-09", "input": "Hi, how's it going?", "error": false, "type": "casual", "split": "holdout"}
+{"id": "casual-10", "input": "Thanks, you too!", "error": false, "type": "casual", "split": "dev"}
