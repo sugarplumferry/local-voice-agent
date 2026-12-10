@@ -52,6 +52,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--rpm", type=float, help="max requests per minute (default: none local, 20 cloud, 60 free)")
     p.add_argument("--only", help="comma-separated id prefixes, e.g. 'tense,ok'")
     p.add_argument("--out", type=Path, help="report path (default: evals/reports/<time>_<model>.json)")
+    p.add_argument(
+        "--record",
+        action="store_true",
+        help="add each model that passes every gate to evals/passed_models.json and remove each that fails "
+        "(the app refuses to start with an LLM_FREE_CHAIN model not in it); the eval workflow sets this",
+    )
     return p.parse_args(argv)
 
 
@@ -106,6 +112,8 @@ async def main(args: argparse.Namespace) -> int:
     # settings is built at import time, so the local model override must be set first.
     if args.provider == "local" and args.model:
         os.environ["OLLAMA_MODEL"] = args.model
+    if args.record and args.only:
+        sys.exit("--record needs the full dataset: drop --only")
 
     from config import settings
 
@@ -227,6 +235,18 @@ async def run_target(args: argparse.Namespace, provider: str, model: str, out: P
     }
 
     write_reports(report, out, render_markdown(report))
+    if args.record:
+        from evals.passed_models import record
+
+        run_url = None
+        if os.environ.get("GITHUB_RUN_ID"):
+            run_url = (
+                f"{os.environ.get('GITHUB_SERVER_URL', 'https://github.com')}/"
+                f"{os.environ.get('GITHUB_REPOSITORY', '')}/actions/runs/{os.environ['GITHUB_RUN_ID']}"
+            )
+        meta = {k: report["meta"][k] for k in ("time", "git_commit", "dataset_sha", "prompt_sha", "repeat")}
+        meta |= {"cases": len(results), "run": run_url}
+        record(provider, model, not failures, meta)
 
     print_summary(report)
     print(f"\nReport: {out} (+ .md)")

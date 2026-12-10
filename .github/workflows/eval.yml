@@ -21,7 +21,7 @@ on:
         default: "1"
 
 permissions:
-  contents: read
+  contents: write  # commits evals/passed_models.json
 
 jobs:
   grammar-eval:
@@ -42,6 +42,7 @@ jobs:
       - run: pip install -r requirements.txt
 
       - name: Run eval
+        id: eval
         env:
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
           CEREBRAS_API_KEY: ${{ secrets.CEREBRAS_API_KEY }}
@@ -51,7 +52,26 @@ jobs:
           PROVIDER: ${{ inputs.provider }}
           MODEL: ${{ inputs.model }}
           REPEAT: ${{ inputs.repeat }}
-        run: python -m evals.run_eval --provider "$PROVIDER" ${MODEL:+--model "$MODEL"} --repeat "$REPEAT" --out evals/reports/report.json
+        run: python -m evals.run_eval --provider "$PROVIDER" ${MODEL:+--model "$MODEL"} --repeat "$REPEAT" --record --out evals/reports/report.json
+
+      # The app refuses to start with an LLM_FREE_CHAIN model missing from this list,
+      # so commit it whether the run passed (models added) or failed (models removed).
+      - name: Commit the list of models that passed
+        if: always() && (steps.eval.outcome == 'success' || steps.eval.outcome == 'failure')
+        env:  # inputs via env, not ${{ }} in the script: the model name is free text
+          PROVIDER: ${{ inputs.provider }}
+          MODEL: ${{ inputs.model }}
+          REPEAT: ${{ inputs.repeat }}
+          RUN_ID: ${{ github.run_id }}
+          BRANCH: ${{ github.ref_name }}
+        run: |
+          if git diff --quiet -- evals/passed_models.json; then echo "passed_models.json unchanged"; exit 0; fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add evals/passed_models.json
+          git commit -m "chore(evals): record models that passed eval run $RUN_ID" -m "provider=$PROVIDER model=${MODEL:-default} repeat=$REPEAT"
+          git pull --rebase origin "$BRANCH"
+          git push origin "HEAD:$BRANCH"
 
       - name: Upload report
         if: always()

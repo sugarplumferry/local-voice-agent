@@ -16,7 +16,7 @@ from langchain_core.messages import AIMessage
 
 import graph.nodes as nodes
 from config import settings
-from evals import run_eval
+from evals import passed_models, run_eval
 from tests.fakes import RecordingChatModel
 
 ANSWERS = {
@@ -96,3 +96,27 @@ def test_chain_targets_parses_provider_and_model():
         ("local", "llama3.1:8b"),
     ]
     assert skipped == ["cerebras"]
+
+
+async def test_record_lists_passing_models_and_drops_failing_ones(monkeypatch, tmp_path, zoo):
+    # The app refuses to start with a chain model missing from this list (passed_models.check_free_chain).
+    passed_file = tmp_path / "passed.json"
+    passed_file.write_text('{"groq:bad-model": {"note": "passed an older eval"}}', encoding="utf-8")
+    monkeypatch.setattr(passed_models, "PASSED_FILE", passed_file)
+    monkeypatch.setattr(run_eval, "load_cases", lambda only: [c for c in _all_cases() if c["id"] in ANSWERS])
+    monkeypatch.setattr(settings, "llm_free_chain", "gemini:good-model,groq:bad-model")
+    args = run_eval.parse_args(["--provider", "free", "--record", "--rpm", "100000", "--out", str(tmp_path / "r.json")])
+
+    assert await run_eval.main(args) == 1
+    recorded = json.loads(passed_file.read_text(encoding="utf-8"))
+    assert list(recorded) == ["gemini:good-model"]
+    assert recorded["gemini:good-model"]["cases"] == 2
+
+
+async def test_record_refuses_a_partial_dataset():
+    with pytest.raises(SystemExit, match="--record needs the full dataset"):
+        await run_eval.main(run_eval.parse_args(["--record", "--only", "ok"]))
+
+
+def _all_cases() -> list[dict]:
+    return [json.loads(line) for line in run_eval.CASES_FILE.read_text(encoding="utf-8").splitlines() if line.strip()]

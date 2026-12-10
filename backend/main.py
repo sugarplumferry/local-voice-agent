@@ -5,6 +5,8 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from config import settings
+from evals.passed_models import check_free_chain
 from routers import chat, health, speak, transcribe, ws
 from services.speaches import SpeachesService
 from services.whisper_stt import whisper_service
@@ -14,6 +16,9 @@ logging.basicConfig(level=logging.INFO)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    # Refuse to start if a fallback model has not passed the grammar eval: it would answer
+    # learners whenever the models before it are rate-limited.
+    check_free_chain(settings)
     # Load Whisper into memory at startup (downloads ~1.5 GB on first run,
     # then cached in the whisper_models Docker volume).
     asyncio.create_task(whisper_service.preload())
