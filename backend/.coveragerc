@@ -13,6 +13,8 @@ omit =
 
 [report]
 # CI fails below this. Raise it as gaps get closed; don't lower it to make a run pass.
+# Low on purpose: thin HTTP wrappers (services/speaches.py, ollama.py) and Whisper model
+# loading only call out. Use the report to find untested risky paths, not to chase 100%.
 fail_under = 85
 skip_covered = True
 show_missing = True
