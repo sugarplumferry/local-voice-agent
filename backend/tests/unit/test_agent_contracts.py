@@ -2,6 +2,7 @@
 mistake it stops and fails with what to do instead."""
 
 import ast
+import os
 import typing
 from pathlib import Path
 
@@ -71,10 +72,11 @@ def _reraises_cancellation(handler: ast.ExceptHandler) -> bool:
 
 
 def _source_files():
-    skip = {".venv", ".venv-py310", "tests", ".langgraph_api"}
-    for path in BACKEND.rglob("*.py"):
-        if not skip.intersection(path.relative_to(BACKEND).parts):
-            yield path
+    # Prune while walking: rglob would descend into .venv (tens of thousands of files),
+    # which over Docker's bind mount on Windows takes longer than the test timeout.
+    for root, dirs, files in os.walk(BACKEND):
+        dirs[:] = [d for d in dirs if not d.startswith(".") and d not in {"tests", "__pycache__"}]
+        yield from (Path(root) / f for f in files if f.endswith(".py"))
 
 
 def test_handlers_that_catch_cancellation_reraise():

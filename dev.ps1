@@ -57,6 +57,7 @@ switch ($Command) {
         Write-Host "Running lint + tests in a throwaway backend container..." -ForegroundColor Cyan
         # .env.example is mounted so test_config_defaults.py can compare it with config.py.
         docker compose run --rm --no-deps -v "${PWD}/.env.example:/.env.example:ro" backend sh -c "pip install -q --disable-pip-version-check -r requirements-test.txt && ruff check . && ruff format --check . && python -m pytest -q --cov --cov-report=term"
+        exit $LASTEXITCODE
     }
 
     "e2e" {
