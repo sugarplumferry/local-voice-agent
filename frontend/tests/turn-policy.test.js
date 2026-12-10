@@ -129,3 +129,25 @@ test("a turn started with nothing running is not stale", () => {
     turns.utterance();
     assert.deepEqual(serverSays(turns, "transcript", "token", "audio", "done"), [true, true, true, true]);
 });
+
+test("after the learner cuts the agent off, the rest of its reply is not played", () => {
+    // Recorded: the browser stopped the agent 0.34 s into the learner's sentence; the
+    // old reply's next sentence arrived 0.6 s later and played in full, because that
+    // reply finished before the learner's utterance reached the server.
+    const turns = new TurnTracker();
+    turns.utterance();
+    serverSays(turns, "transcript", "token", "audio");
+    turns.bargeIn();
+    assert.deepEqual(serverSays(turns, "audio", "done"), [false, true]);
+    assert.equal(turns.utterance(), "fresh");
+    assert.deepEqual(serverSays(turns, "transcript", "audio"), [true, true], "the new reply plays");
+});
+
+test("a reply still running when the learner's utterance arrives stays dropped until the cancel", () => {
+    const turns = new TurnTracker();
+    turns.utterance();
+    serverSays(turns, "transcript", "audio");
+    turns.bargeIn();
+    turns.utterance();
+    assert.deepEqual(serverSays(turns, "audio", "stop_playback", "transcript", "audio"), [false, true, true, true]);
+});

@@ -65,6 +65,15 @@ class TurnTracker {
         this._open    = false;  // a turn was sent and its `done` has not arrived
         this._audible = false;  // the agent has started speaking in this turn
         this._stale   = false;  // the server may still stream the turn we replaced
+        this._muted   = false;  // the learner cut the agent off; its reply is still arriving
+    }
+
+    /** The learner talked over the agent and the browser stopped it (EchoGate).
+     *  The server only cancels the reply once their utterance arrives, and a reply
+     *  that finishes first is never cancelled, so its remaining sentences keep
+     *  coming: drop them, or the agent starts talking again mid-sentence. */
+    bargeIn() {
+        this._muted = true;
     }
 
     /** A new utterance passed the echo gate. "continue": the learner paused and
@@ -76,6 +85,7 @@ class TurnTracker {
     utterance() {
         const kind = this._open && !this._audible ? "continue" : "fresh";
         this._stale   = this._open;  // ws.py cancels the running turn and answers stop_playback
+        this._muted   = false;
         this._open    = true;
         this._audible = false;
         return kind;
@@ -90,6 +100,7 @@ class TurnTracker {
             if (type === "done") this._stale = false;
             return false;
         }
+        if (type === "audio" && this._muted) return false;
         if (type === "audio" && this._open) this._audible = true;
         // ws.py sends `error` instead of `done` when a turn fails: it ends the turn too.
         if (type === "done" || type === "error") { this._open = false; this._audible = false; }

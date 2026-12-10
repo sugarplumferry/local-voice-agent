@@ -367,6 +367,7 @@ function onWorkletMessage({ data }) {
         if (echoGate.frame({ db: data.value, thresholdDb: currentThresholdDb, now, playing: !!currentSource })) {
             console.log("[VAD] barge-in: learner talking over the agent");
             stopCurrentAudio();
+            turns.bargeIn();
         }
         if (data.value >= currentThresholdDb) {
             _lastVoiceTs = now;
