@@ -139,6 +139,17 @@ class TestRetryPolicy:
             await llm_response_node(base_state, {})
         assert llm.attempts == nodes.LLM_MAX_ATTEMPTS
 
+    async def test_a_cancelled_turn_is_not_logged_as_an_llm_failure(self, monkeypatch, base_state, caplog):
+        # Barge-in and "the learner went on talking" cancel the turn. That is
+        # normal, so it must not show up as ERROR in the backend log.
+        llm = FlakyStreamLLM([asyncio.CancelledError(), "never reached"])
+        use_llm(monkeypatch, llm)
+
+        with pytest.raises(asyncio.CancelledError):
+            await llm_response_node(base_state, {})
+        assert llm.attempts == 1
+        assert [r for r in caplog.records if r.levelname in ("ERROR", "WARNING")] == []
+
 
 class TestClassifyLLMError:
     @pytest.mark.parametrize(

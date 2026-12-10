@@ -128,14 +128,14 @@ class FlakyStreamLLM:
         def __init__(self, content: str) -> None:
             self.content = content
 
-    def __init__(self, outcomes: list[Exception | str]) -> None:
+    def __init__(self, outcomes: list[BaseException | str]) -> None:
         self.outcomes = list(outcomes)
         self.attempts = 0
 
     async def astream(self, messages, config=None):
         self.attempts += 1
         outcome = self.outcomes.pop(0)
-        if isinstance(outcome, Exception):
+        if isinstance(outcome, BaseException):
             raise outcome
         half = len(outcome) // 2
         for part in (outcome[:half], outcome[half:]):

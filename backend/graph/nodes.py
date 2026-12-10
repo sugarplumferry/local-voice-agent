@@ -291,6 +291,10 @@ async def llm_response_node(state: AgentState, config: RunnableConfig, runtime: 
                     llm_used = llm_used or getattr(chunk, "response_metadata", {}).get("llm_candidate")
                 break
             except BaseException as exc:  # noqa: BLE001 — we classify below
+                if isinstance(exc, asyncio.CancelledError):
+                    # Barge-in, or the learner went on talking: the turn was replaced. Not a failure.
+                    logger.info("LLM stream cancelled (turn replaced)")
+                    raise
                 kind = _classify_llm_error(exc)
                 # Once a token has streamed, the client has shown (and maybe spoken)
                 # it; a retry would replay the reply from the start, so fail instead.
