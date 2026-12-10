@@ -6,7 +6,7 @@ By default everything runs on your own machine in Docker: Whisper for speech-to-
 
 ## Demo
 
-https://github.com/user-attachments/assets/5a32b240-d3aa-424b-89f1-78f3c4b69aec
+https://github.com/user-attachments/assets/a39fec10-e798-4403-abb5-82050b18ce8c
 
 ## What it does
 
