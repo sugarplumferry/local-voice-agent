@@ -406,3 +406,46 @@ class TestSaveTurnNode:
 
         assert await memory.get_messages("pytest-session") == []
         assert extract_calls == []
+
+
+class TestLearnerTalkingAgain:
+    """The learner paused, the browser sent the first half, and they went on. Nothing
+    may reach them until they stop: once the agent speaks, the second half becomes a
+    new turn (frontend TurnTracker) and the whole sentence is never answered."""
+
+    async def test_first_audio_waits_until_the_learner_stops(self, base_state):
+        turn, sent, rt = turn_with(tts=FakeTTS(), session={"user_speaking": True})
+        for s in ["Sounds fun.", "Tell me more.", None]:
+            turn.sentences.put_nowait(s)
+
+        task = asyncio.create_task(tts_node(base_state, rt))
+        await asyncio.sleep(0.5)
+        assert sent == []  # synthesized, but held
+
+        turn.session["user_speaking"] = False
+        await asyncio.wait_for(task, 2)
+        assert [m["type"] for m in sent] == ["audio", "audio"]
+
+    async def test_feedback_waits_until_the_learner_stops(self, monkeypatch, base_state):
+        use_llm(monkeypatch, FlakyStreamLLM(['Nice!\nGRAMMAR: Say "I went".']))
+        turn, sent, rt = turn_with(session={"user_speaking": True})
+
+        task = asyncio.create_task(llm_response_node(base_state, {}, rt))
+        await asyncio.sleep(0.5)
+        assert not [m for m in sent if m["type"] == "feedback"]
+
+        turn.session["user_speaking"] = False
+        await asyncio.wait_for(task, 2)
+        assert [m for m in sent if m["type"] == "feedback"] == [{"type": "feedback", "content": 'Say "I went".'}]
+
+    async def test_audio_is_not_held_once_the_agent_has_spoken(self, base_state):
+        # Talking over the agent is barge-in: the browser cuts it off; the server keeps going.
+        turn, sent, rt = turn_with(tts=FakeTTS())
+        turn.sentences.put_nowait("Sounds fun.")
+        task = asyncio.create_task(tts_node(base_state, rt))
+        await asyncio.sleep(0.05)
+        turn.session["user_speaking"] = True
+        turn.sentences.put_nowait("Tell me more.")
+        turn.sentences.put_nowait(None)
+        await asyncio.wait_for(task, 1)
+        assert [m["type"] for m in sent] == ["audio", "audio"]

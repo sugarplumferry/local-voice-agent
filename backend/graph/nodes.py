@@ -342,6 +342,7 @@ async def llm_response_node(state: AgentState, config: RunnableConfig, runtime: 
     response_text, feedback_text = split_grammar_feedback("".join(chunks))
 
     if feedback_text:
+        await _wait_for_learner(turn, "feedback")
         # Small LLMs sometimes repeat a correction from earlier in the history
         # when the current sentence is fine; never show the same one twice in a row.
         if feedback_text != turn.session.get("last_feedback"):
@@ -362,6 +363,17 @@ async def llm_response_node(state: AgentState, config: RunnableConfig, runtime: 
     }
 
 
+async def _wait_for_learner(turn: TurnIO, what: str) -> None:
+    """Don't answer a learner who is talking again. They paused (the browser sent
+    the first half) and went on: the second half comes as a new utterance, which
+    cancels this turn and resends the whole sentence, but only if the agent has
+    not spoken yet (frontend TurnTracker). The hold after transcribe misses this:
+    Whisper is done ~0.1 s after the pause starts, long before they resume."""
+    if turn.session.get("user_speaking"):
+        logger.info("Holding %s: the learner is talking again", what)
+        await wait_user_silent(turn.session, grace_s=0.3)
+
+
 # Runs in parallel with llm_response_node: speaks each sentence as soon as the
 # LLM finishes it, in order. A failed sentence is skipped, not fatal.
 async def tts_node(state: AgentState, runtime: Runtime[TurnIO] | None = None) -> dict:
@@ -369,13 +381,16 @@ async def tts_node(state: AgentState, runtime: Runtime[TurnIO] | None = None) ->
     if turn.tts is None:
         return {}  # Studio / evals: no speech
 
-    spent = 0.0
+    spent, spoken = 0.0, False
     while (sentence := await turn.sentences.get()) is not None:
         try:
             t0 = time.perf_counter()
             audio_bytes = await turn.tts.text_to_speech(sentence)
             spent += time.perf_counter() - t0
+            if not spoken:
+                await _wait_for_learner(turn, "first audio")
             write({"type": "audio", "content": base64.b64encode(audio_bytes).decode()})
+            spoken = True
             turn.mark("first_audio")  # the headline number: learner stops talking → first speech out
         except Exception:
             logger.exception("TTS error for chunk: %r", sentence)
