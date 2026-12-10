@@ -17,6 +17,7 @@ All dev commands go through `dev.ps1` (`dev.bat <cmd>` is a wrapper). Run from t
 | `.\dev.ps1 frontend` | After `frontend/nginx.conf` changes |
 | `.\dev.ps1 studio` | LangGraph Studio on :2024 (uses `backend/langgraph.json` → `graph.pipeline:pipeline`) |
 | `.\dev.ps1 test` | Everything CI runs: file check, lint, format, all tests with coverage (throwaway container; stack need not be up) |
+| `.\dev.ps1 e2e` | Real Chromium against the running stack: fake mic speaks a sentence, checks transcript, reply, correction, playback (`e2e/`) |
 | `.\dev.ps1 review` | LLM judge over the last 24 h of real conversations in LangSmith; writes scores back, opens the HTML report |
 | `.\dev.ps1 phone` / `phone-stop` | Containers + ngrok tunnel on :3000 (mobile needs HTTPS for mic) / stop both |
 | `.\dev.ps1 ngrok` / `ngrok-stop` | Tunnel only, for an already-running stack |
@@ -31,13 +32,14 @@ First run: `docker exec voice-agent-ollama ollama pull llama3.1:8b`.
 
 ### Tests, lint and eval
 
-Three layers, all under `backend/`:
+Three layers under `backend/`, plus a browser E2E test in `e2e/`:
 
 | Layer | Where | Calls real services? | Runs in CI |
 |---|---|---|---|
 | Unit | `tests/unit/`: pure logic | No | Every push / PR |
 | Integration | `tests/integration/`: the real `/ws` handler + real LangGraph pipeline; only STT/TTS/LLM/Redis are faked (`tests/fakes.py`) | No | Every push / PR |
 | LLM eval | `evals/`: labelled learner sentences through the real `llm_response_node` | **Yes** | Manual (`.github/workflows/eval.yml`) |
+| E2E | `e2e/` (Playwright): real Chromium, real stack; only the mic is fake | **Yes** (stack up) | Manual (`dev.ps1 e2e`) |
 
 ```powershell
 .\dev.ps1 test                                                      # everything CI runs
@@ -54,6 +56,7 @@ docker compose run --rm --no-deps backend python -m evals.latency_bench --label 
 - **Trace review** (`evals/review_traces.py`, logic in `evals/trace_review.py`): a bigger judge model (`JUDGE_CHAIN`) labels real LangSmith turns, flags unclear input (fragment, Whisper mishearing or hallucination, which must not be corrected) and wrong corrections, and writes scores back to the trace. `--calibrate <eval report>` measures how far the judge agrees with the rules. When it flags a real mistake, add the case to `grammar_cases.jsonl`; when it flags a Whisper hallucination, add the phrase to `_HALLUCINATION_PHRASES`.
 - **Latency:** `TurnIO.mark()` records a per-turn `timeline` (seconds since the audio reached the server); it is traced and sent in `done`. `first_audio` is the headline number. The browser's VAD silence window (Silence slider) comes before it and is not included. `evals/latency_bench.py` replays fixed spoken sentences through the real stack: measure before and after any change meant to make it faster. Whisper runs on the GPU (`deploy` in `docker-compose.yml`, CUDA libs in the Dockerfile); Kokoro TTS stays on the CPU because the GPU image measured no faster.
 - Coverage (`backend/.coveragerc`): CI fails below `fail_under`. Use it to find untested risky paths, not to chase 100%: thin HTTP wrappers (`speaches.py`, `ollama.py`) and Whisper model loading are intentionally low.
+- **E2E** (`e2e/`): Chromium's fake capture device plays a WAV as the mic (`--use-file-for-fake-audio-capture=…%noloop`, a launch flag, so one sentence per spec file via top-level `test.use`). `global-setup.js` checks `/health` and synthesizes every sentence in `sentences.js` with Speaches into `e2e/.audio/`. Tests read the server's WS messages (`helpers.watchApp`) and count `AudioBufferSourceNode.start` to prove playback. Assert plumbing (bubbles, marker kept out of the reply, audio, back to "Listening…"), not reply quality: that is the eval's job.
 - `frontend/` has no build step. UI decisions (is this the learner or the agent's echo; does an utterance continue the turn; which server messages are stale) live in `frontend/turn-policy.js`, which has no DOM, so `node --test "frontend/tests/*.test.js"` covers them (CI and `dev.ps1 test`). `vad-processor.js` is tested in a fake worklet scope. Put new decisions there, not in `app.js`.
 
 ## Architecture

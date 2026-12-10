@@ -51,6 +51,27 @@ switch ($Command) {
         docker compose run --rm --no-deps backend sh -c "pip install -q --disable-pip-version-check -r requirements-test.txt && ruff check . && ruff format --check . && python -m pytest -q --cov --cov-report=term"
     }
 
+    "e2e" {
+        # Real Chromium against the running stack (dev.ps1 up first): the fake mic plays a
+        # synthesized sentence, the test checks transcript, reply, correction and playback.
+        # Local Ollama by default; $env:E2E_LLM = "free" for another provider,
+        # $env:E2E_HEADED = "1" to watch. Report: e2e/playwright-report (npx playwright show-report).
+        Push-Location e2e
+        try {
+            if (-not (Test-Path node_modules)) {
+                Write-Host "Installing Playwright (first run)..." -ForegroundColor Cyan
+                npm ci --no-audit --no-fund
+                if ($LASTEXITCODE -ne 0) { exit 1 }
+                npx playwright install chromium
+                if ($LASTEXITCODE -ne 0) { exit 1 }
+            }
+            Write-Host "Running end-to-end tests in Chromium..." -ForegroundColor Cyan
+            npx playwright test
+            $code = $LASTEXITCODE
+        } finally { Pop-Location }
+        exit $code
+    }
+
     "review" {
         # Judge the last 24 h of conversations in LangSmith, write scores back, open the report.
         # More history: docker compose run --rm --no-deps backend python -m evals.review_traces --hours 168
@@ -148,6 +169,7 @@ switch ($Command) {
         Write-Host "  restart      Restart backend only   (use after .env changes)"
         Write-Host "  frontend     Recreate frontend      (use after nginx.conf changes)"
         Write-Host "  test         Lint + all tests, same as CI (no running stack needed)"
+        Write-Host "  e2e          Browser end-to-end test against the running stack"
         Write-Host "  studio       Start LangGraph Studio"
         Write-Host "  review       Judge recent conversations (LangSmith) and open the report"
         Write-Host ""

@@ -37,3 +37,9 @@ backend/evals/reports/
 .coverage.*
 htmlcov/
 .venv-py*/
+
+# Playwright E2E (e2e/): deps, results, cached fake-mic audio
+e2e/node_modules/
+e2e/test-results/
+e2e/playwright-report/
+e2e/.audio/
