@@ -1,29 +1,29 @@
 {
   "gemini:gemini-3.5-flash-lite": {
-    "time": "2026-12-07T06:04:16+00:00",
-    "git_commit": null,
-    "dataset_sha": "c2c8d57fb35f",
-    "prompt_sha": "4e0b8497bcec",
+    "time": "2026-12-10T14:37:06+00:00",
+    "git_commit": "ab4f203",
+    "dataset_sha": "333ca7b36f3e",
+    "prompt_sha": "f3cfd7b7084f",
     "repeat": 1,
     "cases": 60,
-    "run": "local report evals/reports/20261207-060416_gemini_gemini-3.5-flash-lite.json (seeded 2026-12-10)"
+    "run": "https://github.com/sugarplumferry/local-voice-agent/actions/runs/48568557163"
   },
   "groq:openai/gpt-oss-20b": {
-    "time": "2026-12-07T06:02:18+00:00",
-    "git_commit": null,
-    "dataset_sha": "c2c8d57fb35f",
-    "prompt_sha": "4e0b8497bcec",
+    "time": "2026-12-10T14:33:46+00:00",
+    "git_commit": "ab4f203",
+    "dataset_sha": "333ca7b36f3e",
+    "prompt_sha": "f3cfd7b7084f",
     "repeat": 1,
     "cases": 60,
-    "run": "local report evals/reports/20261207-060218_groq_openai-gpt-oss-20b.json (seeded 2026-12-10)"
+    "run": "https://github.com/sugarplumferry/local-voice-agent/actions/runs/48568557163"
   },
   "groq:qwen/qwen3.8-27b": {
-    "time": "2026-12-07T06:02:18+00:00",
-    "git_commit": null,
-    "dataset_sha": "c2c8d57fb35f",
-    "prompt_sha": "4e0b8497bcec",
+    "time": "2026-12-10T14:40:05+00:00",
+    "git_commit": "ab4f203",
+    "dataset_sha": "333ca7b36f3e",
+    "prompt_sha": "f3cfd7b7084f",
     "repeat": 1,
     "cases": 60,
-    "run": "local report evals/reports/20261207-060218_groq_qwen-qwen3.8-27b.json (seeded 2026-12-10)"
+    "run": "https://github.com/sugarplumferry/local-voice-agent/actions/runs/48568557163"
   }
 }
