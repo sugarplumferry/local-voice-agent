@@ -27,7 +27,6 @@ failed for any model.
 
 import argparse
 import asyncio
-import hashlib
 import json
 import os
 import subprocess
@@ -87,7 +86,9 @@ def git_commit() -> str | None:
 
 
 def sha(text: str) -> str:
-    return hashlib.sha256(text.encode()).hexdigest()[:12]
+    from evals.passed_models import text_sha  # the startup check compares against the same sha
+
+    return text_sha(text)
 
 
 def first_key(raw: str | None) -> str | None:

@@ -8,6 +8,7 @@ passed_models.json. The "LLM eval" workflow
 fails, then commits the file.
 """
 
+import hashlib
 import json
 from pathlib import Path
 
@@ -25,6 +26,11 @@ def chain_models(chain: str, default_models: dict[str, str]) -> list[str]:
     return out
 
 
+def text_sha(text: str) -> str:
+    """The short sha run_eval stores as prompt_sha / dataset_sha."""
+    return hashlib.sha256(text.encode()).hexdigest()[:12]
+
+
 def load_passed(path: Path | None = None) -> dict:
     try:
         return json.loads((path or PASSED_FILE).read_text(encoding="utf-8"))
@@ -32,28 +38,37 @@ def load_passed(path: Path | None = None) -> dict:
         return {}
 
 
-def check_free_chain(settings, path: Path | None = None) -> None:
-    """Raise RuntimeError, naming each unevaluated model and the eval to run, if any
-    LLM_FREE_CHAIN model is missing from passed_models.json."""
+def check_free_chain(settings, prompt_sha: str, path: Path | None = None) -> None:
+    """Raise RuntimeError, naming each model and the eval to run, if any LLM_FREE_CHAIN model
+    has not passed the grammar eval with the current SYSTEM_PROMPT (`prompt_sha`)."""
     defaults = {"local": settings.ollama_model}
     defaults |= {k.removesuffix("_model"): v for k, v in settings.model_dump().items() if k.endswith("_model")}
     passed = load_passed(path)
-    missing = [m for m in chain_models(settings.llm_free_chain, defaults) if m not in passed]
-    if not missing:
+    problems = []
+    for m in chain_models(settings.llm_free_chain, defaults):
+        if m not in passed:
+            problems.append(f"  - {m}: never passed")
+        elif passed[m].get("prompt_sha") != prompt_sha:
+            was = passed[m].get("prompt_sha")
+            problems.append(f"  - {m}: passed with prompt {was}, but the prompt is now {prompt_sha}")
+    if not problems:
         return
-    lines = [
-        f"LLM_FREE_CHAIN contains {len(missing)} model(s) that have not passed the grammar eval: " + ", ".join(missing),
-        "Every chain model answers learners when the ones before it are rate-limited, so each must pass "
-        "the eval on its own. "
-        "Passing models are listed in backend/evals/passed_models.json.",
-        "Fix: run the 'LLM eval' workflow (GitHub → Actions → LLM eval) for each model; it records the "
-        "ones that pass every gate and commits the list. Then pull and restart.",
-    ]
-    for m in missing:
-        provider, _, model = m.partition(":")
-        lines.append(f"  - {m}: provider={provider}, model={model}  (or provider=free to run the whole chain)")
-    lines.append("Or remove the model from LLM_FREE_CHAIN in .env.")
-    raise RuntimeError("\n".join(lines))
+    raise RuntimeError(
+        "\n".join(
+            [
+                f"{len(problems)} LLM_FREE_CHAIN model(s) have not passed the grammar eval with the current prompt:",
+                *problems,
+                "Every chain model answers learners when the ones before it are rate-limited, and a prompt that "
+                "works for one model can break another, so each model must pass with the prompt it will run. "
+                "Results are in backend/evals/passed_models.json.",
+                "Fix: run the 'LLM eval' workflow (GitHub → Actions → LLM eval, provider=free), which records "
+                "the models that pass and commits the list; then pull and restart. Locally: cd backend && "
+                "python -m evals.run_eval --provider free --record, then commit passed_models.json.",
+                "While tuning a prompt use --split dev (no --record); record once it is done.",
+                "Or remove the model from LLM_FREE_CHAIN in .env.",
+            ]
+        )
+    )
 
 
 def record(provider: str, model: str, passed: bool, meta: dict, path: Path | None = None) -> None:
